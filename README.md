@@ -4,11 +4,11 @@ Use **Tools → Repair WC Downloads** in WordPress to restore or sync access to 
 
 ## Order status
 
-While the plugin is active, WooCommerce download access requires **Completed** status. WooCommerce waits until completion to grant permissions automatically, even if its grant-after-payment setting was enabled. The repair and bulk sync also skip orders in **Processing**. Orders still follow WooCommerce's regular fulfillment workflow.
+Download repair and bulk sync consider **Processing** and **Completed** orders. Eligibility follows the order status and WooCommerce's download rules. A Processing order can only be repaired if WooCommerce allows downloads for it. Refunded quantities are excluded when calculating new download allowances. Live repair locks and rechecks the order's current status before writing permissions, using transactional order and permission storage.
 
 ## Restore older downloads without expiry
 
-New WooCommerce permissions for completed orders have no expiry date, even if a product has a download expiry configured. To restore older orders, run **Repair WC Downloads** with **Dry run only** selected first. The log shows missing permissions and expiry dates that would be cleared. Run the repair with dry run off to apply both changes. Configured download limits and previously used downloads still apply.
+Permissions created or updated by this repair have no expiry date. WooCommerce still uses its own expiry settings for grants it creates. To restore older orders, run **Repair WC Downloads** with **Dry run only** selected first. The log shows missing permissions and expiry dates that would be cleared. Run the repair with dry run off to apply both changes. Configured download limits and previously used downloads still apply.
 
 If the log flags a completed order with no billing email, add the customer's verified billing email to the order before running repair again. The product or variation must still have a usable downloadable file.
 
@@ -30,4 +30,4 @@ Two rows still saved on a product are two current downloads. Remove an obsolete 
 
 ## Repair missing permissions
 
-For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and purchased quantity. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.
+For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and the purchased quantity remaining after item refunds. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.
