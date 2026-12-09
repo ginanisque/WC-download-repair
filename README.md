@@ -34,6 +34,12 @@ Enter the internal **Order ID** from the WooCommerce edit screen URL in **Repair
 
 A single-order run reports the stored file path and checks the file WooCommerce resolves for the customer. A readable replacement can pass even when the original local path is missing. Dry-run results are provisional. Live repair rechecks new and moved grants after saving them and rolls back the write if the resolved file is unusable or unverified. The check opens local files without requesting customer links or consuming downloads. Bulk checks use configured file and permission data without confirming customer delivery.
 
+## Review historical grants
+
+Run a dry run, then open **Review historical download grants** on the repair page. The table groups grants by product and old file ID, shows a sample order, and lists usable current files. WooCommerce permissions do not store the original filename. Select and confirm a current file only when you know it replaces the old file for that product. Confirmation records the mapping without altering any customer grant. Run bulk sync to carry the grant over with its original remaining count and history.
+
+The **Review missing billing emails** section on the same page handles missing emails separately.
+
 ## Repair missing permissions
 
 For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and the purchased quantity remaining after item refunds. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.
