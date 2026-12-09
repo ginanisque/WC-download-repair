@@ -1,19 +1,33 @@
 # WC-download-repair
 
-Use **Tools → Repair WC Downloads** in WordPress to restore access to WooCommerce downloadable products.
+Use **Tools → Repair WC Downloads** in WordPress to restore or sync access to WooCommerce downloadable products.
+
+## Order status
+
+While the plugin is active, WooCommerce download access requires **Completed** status. WooCommerce waits until completion to grant permissions automatically, even if its grant-after-payment setting was enabled. The repair and bulk sync also skip orders in **Processing**. Orders still follow WooCommerce's regular fulfillment workflow.
+
+## Restore older downloads without expiry
+
+New WooCommerce permissions for completed orders have no expiry date, even if a product has a download expiry configured. To restore older orders, run **Repair WC Downloads** with **Dry run only** selected first. The log shows missing permissions and expiry dates that would be cleared. Run the repair with dry run off to apply both changes. Configured download limits and previously used downloads still apply.
+
+If the log flags a completed order with no billing email, add the customer's verified billing email to the order before running repair again. The product or variation must still have a usable downloadable file.
+
+## Update a downloadable file
+
+On the purchased product or variation, choose the upload control on the existing file row and save the product. WooCommerce keeps that row's download ID, so existing permissions and links continue to apply to the replacement file. Keep the intended files on the product and give each distinct file a unique **Download name**.
+
+If a save replaces a file row with a different ID, the plugin records the change when the same unique download name appears once before and once after that save. It can use that record to move existing permissions to the replacement.
+
+## Sync older orders in bulk
+
+1. Enter the affected product or variation ID and select **Sync older orders with the current product files**. Optionally limit the run by order dates, which use the WordPress site timezone.
+2. Leave **Dry run only** selected. Review the products with verified local files, projected order-file access, and any historical permissions requiring review.
+3. Clear **Dry run only** and run it again. Check the usable order-file grants separately from the list of verified local files. Test a customer link on the live store.
+
+A recorded replacement keeps the permission's remaining count and download history, and clears any expiry date. If the download ID changed, customers can use the updated link in **My account → Downloads**. When the plugin cannot establish which old file a new row replaces, it retains the history and flags the grant for review. This includes replacements made before the plugin recorded file changes and cases where a customer has separate grants for both IDs.
+
+Two rows still saved on a product are two current downloads. Remove an obsolete row from the product only after confirming which file the customer should retain. A blocked or exhausted current grant stays subject to its original limits. Remote and shortcode-based files need a customer-link test. The repair can update an existing grant for these files, but holds new grants and file-ID changes for review.
 
 ## Repair missing permissions
 
-1. Optionally enter a product ID and order date range. Leave **Dry run only** selected and run the repair.
-2. Review unusable files, blocked orders, expired permissions, and missing permissions in the log. WooCommerce must allow downloads for the order before the plugin can grant access.
-3. Clear **Dry run only** and run again. The plugin leaves existing permissions intact. It uses the current product limit and purchased quantity for new permissions. It skips missing permissions past the expiry calculated from the original order dates, unless you explicitly choose to restore missing permissions without an expiry.
-
-Local files are checked for readability and WooCommerce approval. Test external and shortcode-based downloads through a customer link to verify delivery.
-
-## Replace a file and keep existing links
-
-1. Enter the exact downloadable product or variation ID. Select **Replace an existing download file**, then **Load existing files**.
-2. Select the original file row and choose or upload the replacement, or paste its URL. The replacement must be a readable file in this site's uploads directory and pass WooCommerce's download validation. Where WooCommerce enforces approved directories, use a dedicated directory listed under **WooCommerce → Settings → Products → Approved download directories**.
-3. Run a dry run to confirm the old and new URLs. Clear **Dry run only** and run again to apply the replacement. Test an existing customer link.
-
-The replacement applies to every customer entitled to the selected file, regardless of order date. It keeps the original download ID, permissions, remaining download counts, and expiry dates. If the original row has already been deleted, run permission repair on the new row so customers can access it via their updated download links.
+For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and purchased quantity. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.

@@ -2,8 +2,8 @@
 /**
  * Plugin Name: Ginani WooCommerce Download Permission Repair
  * Plugin URI: https://ginani.net
- * Description: Admin-only WooCommerce repair tool that scans completed and processing orders and restores missing customer permissions and replaces existing download files while keeping their links.
- * Version: 1.2.0
+ * Description: Admin-only WooCommerce repair tool that scans completed orders and restores missing customer permissions and synchronizes customer permissions with current product files.
+ * Version: 1.4.3
  * Author: Ginani
  * Author URI: https://ginani.net
  * License: GPL-2.0-or-later
@@ -22,12 +22,16 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 
 	final class Ginani_WC_Download_Permission_Repair {
 
-		const VERSION       = '1.2.0';
+		const VERSION       = '1.4.3';
 		const NONCE_ACTION  = 'ginani_repair_wc_downloads';
 		const AJAX_ACTION   = 'ginani_repair_wc_downloads';
 		const BATCH_SIZE    = 25;
 		const MENU_SLUG     = 'ginani-repair-wc-downloads';
 		const LOG_SOURCE    = 'ginani-download-repair';
+		const REPLACEMENT_META = '_ginani_download_replacements';
+
+		private static $previous_files = [];
+
 		const ASSET_HANDLE  = 'ginani-repair-wc-downloads';
 
 		// -------------------------------------------------------------------------
@@ -36,6 +40,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 
 		public static function init() {
 			add_action( 'before_woocommerce_init',   [ __CLASS__, 'declare_hpos_compatibility' ] );
+			add_filter( 'pre_option_woocommerce_downloads_grant_access_after_payment', [ __CLASS__, 'require_completion_for_automatic_grants' ] );
+			add_filter( 'woocommerce_downloadable_file_permission', [ __CLASS__, 'make_completed_download_permanent' ], PHP_INT_MAX, 3 );
+			add_filter( 'woocommerce_order_is_download_permitted', [ __CLASS__, 'require_completed_order' ], PHP_INT_MAX, 2 );
+			add_action( 'woocommerce_before_product_object_save', [ __CLASS__, 'remember_product_files' ] );
+			add_action( 'woocommerce_after_product_object_save', [ __CLASS__, 'record_product_replacements' ] );
 			add_action( 'admin_menu',                [ __CLASS__, 'add_admin_page' ] );
 			add_action( 'admin_enqueue_scripts',     [ __CLASS__, 'enqueue_assets' ] );
 			add_action( 'wp_ajax_' . self::AJAX_ACTION, [ __CLASS__, 'ajax_repair_downloads' ] );
@@ -43,6 +52,21 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				'plugin_action_links_' . plugin_basename( __FILE__ ),
 				[ __CLASS__, 'plugin_action_links' ]
 			);
+		}
+
+		public static function require_completion_for_automatic_grants() {
+			return 'no';
+		}
+
+		public static function make_completed_download_permanent( $permission, $product, $order ) {
+			if ( $permission instanceof WC_Customer_Download && $order instanceof WC_Order && $order->has_status( 'completed' ) ) {
+				$permission->set_access_expires( null );
+			}
+			return $permission;
+		}
+
+		public static function require_completed_order( $permitted, WC_Order $order ) {
+			return $permitted && $order->has_status( 'completed' );
 		}
 
 		public static function declare_hpos_compatibility() {
@@ -108,8 +132,8 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'alreadyRunning' => __( 'A repair is already running.', 'ginani-wc-download-permission-repair' ),
 						'starting'       => __( 'Starting repair...', 'ginani-wc-download-permission-repair' ),
 						'modeDryRun'     => __( 'Mode: DRY RUN. No changes will be made.', 'ginani-wc-download-permission-repair' ),
-						'modeLive'       => __( 'Mode: LIVE REPAIR. Missing permissions will be added.', 'ginani-wc-download-permission-repair' ),
-						'statusLine'     => __( 'Checking completed and processing orders against WooCommerce download rules.', 'ginani-wc-download-permission-repair' ),
+						'modeLive'       => __( 'Mode: LIVE REPAIR. Applying changes for the selected repair options.', 'ginani-wc-download-permission-repair' ),
+						'statusLine'     => __( 'Checking completed orders against WooCommerce download rules.', 'ginani-wc-download-permission-repair' ),
 						/* translators: %d: batch size */
 						'batchSizeLine'  => sprintf( __( 'Batch size: %d orders.', 'ginani-wc-download-permission-repair' ), self::BATCH_SIZE ),
 						'abortPending'   => __( 'Stop requested — waiting for current batch to finish...', 'ginani-wc-download-permission-repair' ),
@@ -125,19 +149,23 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'errors'         => __( 'Errors:', 'ginani-wc-download-permission-repair' ),
 						'unusableFiles' => __( 'Unusable file references:', 'ginani-wc-download-permission-repair' ),
 						'unverifiedFiles' => __( 'File references requiring a delivery test:', 'ginani-wc-download-permission-repair' ),
+						'missingBillingEmail' => __( 'Orders skipped because a valid billing email is missing:', 'ginani-wc-download-permission-repair' ),
 						'blockedOrders' => __( 'Orders blocked by WooCommerce download rules:', 'ginani-wc-download-permission-repair' ),
-						'expiredPermissions' => __( 'Missing permissions past their configured expiry:', 'ginani-wc-download-permission-repair' ),
-						'selectReplacement' => __( 'Load the product files, select an existing file, and choose its replacement.', 'ginani-wc-download-permission-repair' ),
+						'updatedCustomers' => __( 'Permission customer details corrected (planned in dry run):', 'ginani-wc-download-permission-repair' ),
+						'clearedExpiries' => __( 'Expiry dates cleared (planned in dry run):', 'ginani-wc-download-permission-repair' ),
+						'availableProducts' => __( 'Products with verified local download files:', 'ginani-wc-download-permission-repair' ),
+						'projectedAccess' => __( 'Order-file grants projected to be usable:', 'ginani-wc-download-permission-repair' ),
+						'confirmedAccess' => __( 'Usable order-file grants:', 'ginani-wc-download-permission-repair' ),
+						'blockedAccess' => __( 'Order-file grants requiring review:', 'ginani-wc-download-permission-repair' ),
+						'noAvailableProducts' => __( 'No local product files were verified in this run.', 'ginani-wc-download-permission-repair' ),
+						'obsoletePermissions' => __( 'Historical permissions retained for review:', 'ginani-wc-download-permission-repair' ),
+						'migratedPermissions' => __( 'Permissions carried over (planned in dry run):', 'ginani-wc-download-permission-repair' ),
 						'unknownError'   => __( 'Unknown error.', 'ginani-wc-download-permission-repair' ),
 						'ajaxFailed'     => __( 'AJAX request failed.', 'ginani-wc-download-permission-repair' ),
 						'noResponse'     => __( 'No response text.', 'ginani-wc-download-permission-repair' ),
 					],
 				]
 			);
-
-			if ( current_user_can( 'upload_files' ) ) {
-				wp_enqueue_media();
-			}
 
 			wp_add_inline_script( self::ASSET_HANDLE, self::get_inline_js() );
 		}
@@ -181,11 +209,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 	let running        = false;
 	let abortRequested = false;
 	let totals         = {};
-	const replacement = $('#ginani_replace_file');
-	const replacementFields = $('#ginani_replacement_fields');
-	const downloadRow = $('#ginani_download_row');
-	const productId = $('#ginani_product_id');
-	let loadedProduct = '';
+	const availableProducts = new Map();
 
 	function resetTotals() {
 		totals = {
@@ -195,10 +219,16 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			missing_permissions:  0,
 			created_permissions:  0,
 			skipped_items:        0,
+			obsolete_permissions: 0,
+			migrated_permissions:  0,
+			usable_grants:        0,
+			blocked_grants:       0,
 			unusable_files:       0,
 			unverified_files:     0,
 			blocked_orders:       0,
-			expired_permissions:  0,
+			missing_billing_email: 0,
+			cleared_expiries:      0,
+			updated_customers:    0,
 			errors:               0
 		};
 	}
@@ -212,7 +242,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 	function setRunning(state) {
 		running = state;
 		$('#ginani_start_repair').prop('disabled', state);
-		$('#ginani_stop_repair').prop('disabled', !state || replacement.is(':checked'));
+		$('#ginani_stop_repair').prop('disabled', !state);
 		$('#ginani-repair-wrap .form-table :input').prop('disabled', state);
 		if (!state) {
 			abortRequested = false;
@@ -228,14 +258,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		page           = 1;
 		abortRequested = false;
 		resetTotals();
+		availableProducts.clear();
 		$('#ginani_repair_log').text('');
 		setRunning(true);
 
 		const dryRun = $('#ginani_dry_run').is(':checked');
-		if (replacement.is(':checked')) {
-			runReplacement(dryRun);
-			return;
-		}
 		log(cfg.i18n.starting);
 		log(dryRun ? cfg.i18n.modeDryRun : cfg.i18n.modeLive);
 		log(cfg.i18n.statusLine);
@@ -267,7 +294,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			date_from:          $('#ginani_date_from').val(),
 			date_to:            $('#ginani_date_to').val(),
 			dry_run:            $('#ginani_dry_run').is(':checked') ? 1 : 0,
-			override_expiry:    $('#ginani_override_expiry').is(':checked') ? 1 : 0
+			sync_current_files: $('#ginani_sync_current_files').is(':checked') ? 1 : 0
 		})
 		.done(function (response) {
 			if (!response || !response.success) {
@@ -286,12 +313,19 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			totals.missing_permissions  += d.missing_permissions;
 			totals.created_permissions  += d.created_permissions;
 			totals.skipped_items        += d.skipped_items;
+			totals.obsolete_permissions += d.obsolete_permissions;
+			totals.migrated_permissions  += d.migrated_permissions;
 			totals.errors               += d.errors;
+			totals.usable_grants        += d.usable_grants;
+			totals.blocked_grants       += d.blocked_grants;
 			totals.unusable_files       += d.unusable_files;
 			totals.unverified_files     += d.unverified_files;
 			totals.blocked_orders       += d.blocked_orders;
-			totals.expired_permissions  += d.expired_permissions;
+			totals.missing_billing_email += d.missing_billing_email;
+			totals.cleared_expiries      += d.cleared_expiries;
+			totals.updated_customers    += d.updated_customers;
 			d.file_issues.forEach(issue => log(issue));
+			Object.values(d.available_products).forEach(product => availableProducts.set(product.id, product));
 
 			log(
 				'Batch '      + page +
@@ -313,11 +347,20 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				log(cfg.i18n.missing      + ' ' + totals.missing_permissions);
 				log(cfg.i18n.created      + ' ' + totals.created_permissions);
 				log(cfg.i18n.skipped      + ' ' + totals.skipped_items);
+				log(cfg.i18n.obsoletePermissions + ' ' + totals.obsolete_permissions);
+				log(cfg.i18n.migratedPermissions + ' ' + totals.migrated_permissions);
+				log(($('#ginani_dry_run').is(':checked') ? cfg.i18n.projectedAccess : cfg.i18n.confirmedAccess) + ' ' + totals.usable_grants);
+				log(cfg.i18n.blockedAccess + ' ' + totals.blocked_grants);
 				log(cfg.i18n.unusableFiles + ' ' + totals.unusable_files);
 				log(cfg.i18n.unverifiedFiles + ' ' + totals.unverified_files);
+				log(cfg.i18n.missingBillingEmail + ' ' + totals.missing_billing_email);
 				log(cfg.i18n.blockedOrders + ' ' + totals.blocked_orders);
-				log(cfg.i18n.expiredPermissions + ' ' + totals.expired_permissions);
+				log(cfg.i18n.updatedCustomers + ' ' + totals.updated_customers);
+				log(cfg.i18n.clearedExpiries + ' ' + totals.cleared_expiries);
 				log(cfg.i18n.errors       + ' ' + totals.errors);
+				log(cfg.i18n.separator);
+				log(availableProducts.size ? cfg.i18n.availableProducts : cfg.i18n.noAvailableProducts);
+				availableProducts.forEach(product => log('#' + product.id + ' ' + product.name + ' (' + product.verified + '/' + product.configured + ')'));
 				setRunning(false);
 				return;
 			}
@@ -333,76 +376,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		});
 	}
 
-	function replacementRequest(operation, fields) {
-		return $.post(cfg.ajaxUrl, Object.assign({
-			action: cfg.action,
-			nonce: cfg.nonce,
-			operation: operation,
-			product_id: productId.val()
-		}, fields));
-	}
-
-	function clearDownloadRows() {
-		loadedProduct = '';
-		downloadRow.empty();
-	}
-
-	function runReplacement(dryRun) {
-		const selected = downloadRow.find(':selected');
-		if (loadedProduct !== productId.val() || !selected.val() || !$('#ginani_new_file').val()) {
-			log(cfg.i18n.selectReplacement);
-			setRunning(false);
-			return;
-		}
-
-		replacementRequest('replace', {
-			download_id: selected.val(),
-			old_file: selected.data('file'),
-			new_file: $('#ginani_new_file').val(),
-			dry_run: dryRun ? 1 : 0
-		}).done(function (response) {
-			log(response.data && response.data.message || cfg.i18n.unknownError);
-			if (response.success && !dryRun) clearDownloadRows();
-		}).fail(function () {
-			log(cfg.i18n.ajaxFailed);
-		}).always(function () {
-			setRunning(false);
-		});
-	}
-
 	$(function () {
-		replacement.on('change', function () {
-			replacementFields.prop('hidden', !this.checked);
-		}).trigger('change');
-
-		productId.on('input', clearDownloadRows);
-		$('#ginani_load_rows').on('click', function () {
-			const requestedProduct = productId.val();
-			clearDownloadRows();
-			replacementRequest('list').done(function (response) {
-				if (requestedProduct !== productId.val() || running) return;
-				if (!response.success) {
-					log(response.data.message);
-					return;
-				}
-				loadedProduct = requestedProduct;
-				response.data.rows.forEach(function (row) {
-					$('<option>').val(row.id).text(row.name + ' (' + row.file + ')')
-						.data('file', row.file).appendTo(downloadRow);
-				});
-			}).fail(function () {
-				log(cfg.i18n.ajaxFailed);
-			});
-		});
-
-		$('#ginani_pick_file').on('click', function () {
-			const media = wp.media({ multiple: false });
-			media.on('select', function () {
-				$('#ginani_new_file').val(media.state().get('selection').first().get('url'));
-			});
-			media.open();
-		});
-
 		$('#ginani_start_repair').on('click', function (e) {
 			e.preventDefault();
 			startRepair();
@@ -447,7 +421,7 @@ JS;
 				<h1><?php esc_html_e( 'Repair WooCommerce Download Permissions', 'ginani-wc-download-permission-repair' ); ?></h1>
 
 				<p>
-					<?php esc_html_e( 'This admin-only tool scans completed and processing orders and adds missing download permissions. It does not delete existing permissions.', 'ginani-wc-download-permission-repair' ); ?>
+					<?php esc_html_e( 'This admin-only tool scans completed orders and adds missing download permissions. It does not delete existing permissions.', 'ginani-wc-download-permission-repair' ); ?>
 				</p>
 
 				<div class="notice notice-warning inline">
@@ -468,7 +442,7 @@ JS;
 							<td>
 								<input type="number" id="ginani_product_id" value="" min="1" style="width:180px;">
 								<p class="description">
-									<?php esc_html_e( 'Optional. Enter the affected product ID to repair only that product. Leave blank to scan all downloadable products in completed and processing orders.', 'ginani-wc-download-permission-repair' ); ?>
+									<?php esc_html_e( 'Optional. Enter the affected product ID to repair only that product. Leave blank to scan all downloadable products in completed orders.', 'ginani-wc-download-permission-repair' ); ?>
 								</p>
 							</td>
 						</tr>
@@ -511,39 +485,13 @@ JS;
 						</tr>
 
 						<tr>
-							<th scope="row"><?php esc_html_e( 'Expiry handling', 'ginani-wc-download-permission-repair' ); ?></th>
+							<th scope="row"><?php esc_html_e( 'Bulk regeneration', 'ginani-wc-download-permission-repair' ); ?></th>
 							<td>
 								<label>
-									<input type="checkbox" id="ginani_override_expiry">
-									<?php esc_html_e( 'Restore missing permissions without an expiry.', 'ginani-wc-download-permission-repair' ); ?>
+									<input type="checkbox" id="ginani_sync_current_files">
+									<?php esc_html_e( 'Sync older orders with the current product files', 'ginani-wc-download-permission-repair' ); ?>
 								</label>
-								<p class="description">
-									<?php esc_html_e( 'By default, repair uses the current product expiry and the original order dates. Existing permissions are unchanged.', 'ginani-wc-download-permission-repair' ); ?>
-								</p>
-							</td>
-						</tr>
-						<tr>
-							<th scope="row"><?php esc_html_e( 'File replacement', 'ginani-wc-download-permission-repair' ); ?></th>
-							<td>
-								<label>
-									<input type="checkbox" id="ginani_replace_file">
-									<?php esc_html_e( 'Replace an existing download file', 'ginani-wc-download-permission-repair' ); ?>
-								</label>
-								<div id="ginani_replacement_fields" hidden>
-									<p class="description"><?php esc_html_e( 'Enter the exact product or variation ID above. This updates the selected file for all customers with its link. Order date filters apply to permission repair only.', 'ginani-wc-download-permission-repair' ); ?></p>
-									<p>
-										<button type="button" class="button" id="ginani_load_rows"><?php esc_html_e( 'Load existing files', 'ginani-wc-download-permission-repair' ); ?></button>
-										<label for="ginani_download_row"><?php esc_html_e( 'Existing file', 'ginani-wc-download-permission-repair' ); ?></label>
-										<select id="ginani_download_row"></select>
-									</p>
-									<p>
-										<label for="ginani_new_file"><?php esc_html_e( 'Replacement file URL', 'ginani-wc-download-permission-repair' ); ?></label>
-										<input type="url" id="ginani_new_file" class="regular-text">
-										<?php if ( current_user_can( 'upload_files' ) ) : ?>
-											<button type="button" class="button" id="ginani_pick_file"><?php esc_html_e( 'Choose or upload file', 'ginani-wc-download-permission-repair' ); ?></button>
-										<?php endif; ?>
-									</p>
-								</div>
+								<p class="description"><?php esc_html_e( 'Enter the affected product or variation ID. Sync carries over existing permissions when a replacement was recorded. Unmatched historical permissions and files still listed on the product are kept.', 'ginani-wc-download-permission-repair' ); ?></p>
 							</td>
 						</tr>
 					</table>
@@ -586,25 +534,26 @@ JS;
 			$product_id_filter  = isset( $_POST['product_id'] ) ? absint( wp_unslash( $_POST['product_id'] ) )     : 0;
 			$date_from          = isset( $_POST['date_from'] )  ? sanitize_text_field( wp_unslash( $_POST['date_from'] ) ) : '';
 			$date_to            = isset( $_POST['date_to'] )    ? sanitize_text_field( wp_unslash( $_POST['date_to'] ) )   : '';
-			$dry_run            = ! empty( $_POST['dry_run'] );
-			$override_expiry    = ! empty( $_POST['override_expiry'] );
-			$operation          = isset( $_POST['operation'] ) ? sanitize_key( wp_unslash( $_POST['operation'] ) ) : '';
-
-			if ( in_array( $operation, [ 'list', 'replace' ], true ) ) {
-				self::handle_file_replacement( $operation, $product_id_filter, ! isset( $_POST['dry_run'] ) || $dry_run );
+			$dry_run            = ( $_POST['dry_run'] ?? '' ) !== '0';
+			$sync_current_files = ! empty( $_POST['sync_current_files'] );
+			if ( $sync_current_files && ( ! $product_id_filter || ! current_user_can( 'edit_post', $product_id_filter ) || ! wc_get_product( $product_id_filter ) ) ) {
+				wp_send_json_error( [ 'message' => __( 'Enter the ID of the product or variation you can edit to run bulk regeneration.', 'ginani-wc-download-permission-repair' ) ] );
 			}
 
 			$args = [
-				'status'   => [ 'completed', 'processing' ],
+				'status'   => [ 'completed' ],
 				'limit'    => self::BATCH_SIZE,
 				'paged'    => $page,
 				'paginate' => true,
-				'orderby'  => 'date',
+				'orderby'  => 'ID',
 				'order'    => 'ASC',
 				'type'     => 'shop_order',
 			];
 
 			$date_created = self::build_date_created_query( $date_from, $date_to );
+			if ( is_wp_error( $date_created ) ) {
+				wp_send_json_error( [ 'message' => $date_created->get_error_message() ] );
+			}
 			if ( $date_created ) {
 				$args['date_created'] = $date_created;
 			}
@@ -627,11 +576,18 @@ JS;
 				'missing_permissions'  => 0,
 				'created_permissions'  => 0,
 				'skipped_items'        => 0,
+				'obsolete_permissions' => 0,
+				'migrated_permissions'  => 0,
+				'usable_grants'        => 0,
+				'blocked_grants'       => 0,
 				'unusable_files'       => 0,
 				'unverified_files'     => 0,
 				'blocked_orders'       => 0,
-				'expired_permissions'  => 0,
+				'missing_billing_email' => 0,
+				'cleared_expiries'     => 0,
+				'updated_customers'   => 0,
 				'file_issues'          => [],
+				'available_products'  => [],
 				'errors'               => 0,
 				'done'                 => false,
 			];
@@ -640,11 +596,6 @@ JS;
 				$stats['done'] = true;
 				wp_send_json_success( $stats );
 			}
-
-			// Fetch all existing permissions for this batch in a single query
-			// to avoid one SELECT per download (N+1).
-			$order_ids      = array_map( static fn( $o ) => $o->get_id(), $orders );
-			$existing_perms = self::get_existing_permissions_for_orders( $order_ids );
 
 			$file_checks = [];
 			foreach ( $orders as $order ) {
@@ -661,25 +612,22 @@ JS;
 				$purchased = [];
 				foreach ( $order->get_items( 'line_item' ) as $item ) {
 					$quantity = (int) $item->get_quantity();
-					$products = self::get_downloadable_products_from_order_item( $item );
-					if ( ! $products || $quantity <= 0 ) {
+					$product = $item->get_product();
+					if ( ! $product instanceof WC_Product || $quantity <= 0 ) {
 						$stats['skipped_items']++;
 						continue;
 					}
-
-					$line_product_id = $item->get_variation_id() ?: $item->get_product_id();
-					foreach ( $products as $product ) {
-						if ( $product_id_filter && ! self::product_matches_filter( $product, $product_id_filter ) ) {
-							continue;
-						}
-
-						$product_id = $product->get_id();
-						$purchased[ $product_id ]['product'] = $product;
-						$quantity_key = $product_id === $line_product_id ? 'line_quantity' : 'inferred_quantity';
-						$purchased[ $product_id ][ $quantity_key ] = ( $purchased[ $product_id ][ $quantity_key ] ?? 0 ) + $quantity;
+					if ( $product_id_filter && ! self::product_matches_filter( $product, $product_id_filter ) ) {
+						continue;
 					}
+
+					$product_id = $product->get_id();
+					$purchased[ $product_id ]['product'] = $product;
+					$purchased[ $product_id ]['quantity'] = ( $purchased[ $product_id ]['quantity'] ?? 0 ) + $quantity;
 				}
 
+				$missing_email = ! is_email( $order->get_billing_email() );
+				$reported_missing_email = false;
 				foreach ( $purchased as $product_id => $purchase ) {
 					$product = $purchase['product'];
 					if ( ! $product->is_downloadable() ) {
@@ -689,6 +637,15 @@ JS;
 
 					if ( ! isset( $file_checks[ $product_id ] ) ) {
 						$file_checks[ $product_id ] = self::check_product_files( $product, $stats['file_issues'] );
+						$counts = array_count_values( $file_checks[ $product_id ] );
+						if ( ! empty( $counts['usable'] ) ) {
+							$stats['available_products'][] = [
+								'id'         => $product_id,
+								'name'       => $product->get_name(),
+								'verified'   => $counts['usable'],
+								'configured' => count( $file_checks[ $product_id ] ),
+							];
+						}
 					}
 
 					if ( ! $file_checks[ $product_id ] ) {
@@ -696,40 +653,20 @@ JS;
 						continue;
 					}
 
-					$quantity = $purchase['line_quantity'] ?? $purchase['inferred_quantity'];
-					$expiry = $override_expiry ? null : self::get_permission_expiry( $order, $product );
-					foreach ( $file_checks[ $product_id ] as $download_id => $state ) {
-						$stats['checked_downloads']++;
-						if ( 'unusable' === $state ) {
-							$stats['unusable_files']++;
-							continue;
+					if ( $missing_email ) {
+						if ( ! $reported_missing_email ) {
+							$stats['missing_billing_email']++;
+							$stats['file_issues'][] = sprintf( __( 'Order #%s: add the verified billing email before repairing its download permissions.', 'ginani-wc-download-permission-repair' ), $order->get_order_number() );
+							$reported_missing_email = true;
 						}
-						if ( 'unverified' === $state ) {
-							$stats['unverified_files']++;
-						}
-
-						$perm_key = $order->get_id() . '|' . $product_id . '|' . $download_id;
-						if ( isset( $existing_perms[ $perm_key ] ) ) {
-							$stats['existing_permissions']++;
-							continue;
-						}
-
-						$stats['missing_permissions']++;
-						if ( $expiry && $expiry <= time() ) {
-							$stats['expired_permissions']++;
-							continue;
-						}
-						if ( $dry_run ) {
-							continue;
-						}
-
-						$result = self::create_download_permission( $order, $product, $download_id, $quantity, $expiry );
-						if ( 'error' === $result ) {
-							$stats['errors']++;
-							continue;
-						}
-						$stats[ 'created' === $result ? 'created_permissions' : 'existing_permissions' ]++;
+						continue;
 					}
+
+					if ( $sync_current_files && ! current_user_can( 'edit_post', $product_id ) ) {
+						$stats['skipped_items']++;
+						continue;
+					}
+					self::repair_order_downloads( $order, $product, $file_checks[ $product_id ], $purchase['quantity'], $sync_current_files, $dry_run, $stats );
 				}
 			}
 
@@ -742,129 +679,33 @@ JS;
 		// -------------------------------------------------------------------------
 
 		private static function build_date_created_query( $date_from, $date_to ) {
-			$from_ts = '';
-			$to_ts   = '';
-
-			if ( $date_from && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date_from ) ) {
-				$from_ts = strtotime( $date_from . ' 00:00:00' );
+			$dates = [];
+			foreach ( [ 'from' => $date_from, 'to' => $date_to ] as $edge => $value ) {
+				if ( '' === $value ) {
+					continue;
+				}
+				$date = DateTimeImmutable::createFromFormat( '!Y-m-d', $value, wp_timezone() );
+				if ( ! $date || $date->format( 'Y-m-d' ) !== $value ) {
+					return new WP_Error( 'invalid_date', __( 'Enter a valid order date.', 'ginani-wc-download-permission-repair' ) );
+				}
+				$dates[ $edge ] = ( 'to' === $edge ? $date->setTime( 23, 59, 59 ) : $date )->getTimestamp();
 			}
 
-			if ( $date_to && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $date_to ) ) {
-				$to_ts = strtotime( $date_to . ' 23:59:59' );
+			if ( isset( $dates['from'], $dates['to'] ) ) {
+				if ( $dates['from'] > $dates['to'] ) {
+					return new WP_Error( 'invalid_range', __( 'The start date must be on or before the end date.', 'ginani-wc-download-permission-repair' ) );
+				}
+				return $dates['from'] . '...' . $dates['to'];
 			}
-
-			if ( $from_ts && $to_ts ) {
-				return $from_ts . '...' . $to_ts;
+			if ( isset( $dates['from'] ) ) {
+				return '>=' . $dates['from'];
 			}
-			if ( $from_ts ) {
-				return '>' . $from_ts;
-			}
-			if ( $to_ts ) {
-				return '<' . $to_ts;
-			}
-
-			return '';
-		}
-
-		/**
-		 * One query per batch: returns a set of "order_id|product_id|download_id" keys
-		 * that already have a permission row, so callers can check with isset().
-		 *
-		 * @param int[] $order_ids
-		 * @return array<string,true>
-		 */
-		private static function get_existing_permissions_for_orders( array $order_ids ) {
-			global $wpdb;
-
-			if ( empty( $order_ids ) ) {
-				return [];
-			}
-
-			$placeholders = implode( ',', array_fill( 0, count( $order_ids ), '%d' ) );
-
-			// phpcs:ignore WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-			$rows = $wpdb->get_results(
-				$wpdb->prepare(
-					"SELECT order_id, product_id, download_id
-					 FROM {$wpdb->prefix}woocommerce_downloadable_product_permissions
-					 WHERE order_id IN ({$placeholders})",
-					...$order_ids
-				)
-			);
-
-			$map = [];
-			foreach ( $rows as $row ) {
-				$map[ $row->order_id . '|' . $row->product_id . '|' . $row->download_id ] = true;
-			}
-
-			return $map;
+			return isset( $dates['to'] ) ? '<=' . $dates['to'] : '';
 		}
 
 		// -------------------------------------------------------------------------
 		// Product resolution
 		// -------------------------------------------------------------------------
-
-		/**
-		 * Returns the downloadable product(s) for a line item.
-		 *
-		 * For simple products and variations WC core's own permission-grant logic is
-		 * followed: use $item->get_product() directly. This means a variation's own
-		 * download files are used (not its parent's), which is what WC core does in
-		 * wc_downloadable_product_permissions(). The parent is only fetched when
-		 * get_product() itself fails (e.g. the product was deleted after purchase).
-		 *
-		 * WC Product Bundles child products are added when that plugin is active.
-		 *
-		 * @param WC_Order_Item_Product $item
-		 * @return WC_Product[] Keyed by product ID.
-		 */
-		private static function get_downloadable_products_from_order_item( $item ) {
-			$products = [];
-
-			if ( ! $item instanceof WC_Order_Item_Product ) {
-				return $products;
-			}
-
-			$product = $item->get_product();
-
-			if ( $product instanceof WC_Product ) {
-				$products[ $product->get_id() ] = $product;
-			} else {
-				// Product was deleted after the order was placed; fall back to the
-				// parent product ID stored in the order item.
-				$parent_id = absint( $item->get_product_id() );
-				if ( $parent_id ) {
-					$parent = wc_get_product( $parent_id );
-					if ( $parent instanceof WC_Product ) {
-						$products[ $parent->get_id() ] = $parent;
-					}
-				}
-			}
-
-			// WC Product Bundles support.
-			if ( $product instanceof WC_Product && method_exists( $product, 'get_bundled_items' ) ) {
-				foreach ( (array) $product->get_bundled_items() as $bundled_item ) {
-					if ( ! is_object( $bundled_item ) ) {
-						continue;
-					}
-
-					$child = null;
-
-					if ( method_exists( $bundled_item, 'get_product' ) ) {
-						$child = $bundled_item->get_product();
-					} elseif ( method_exists( $bundled_item, 'get_product_id' ) ) {
-						$child_id = absint( $bundled_item->get_product_id() );
-						$child    = $child_id ? wc_get_product( $child_id ) : null;
-					}
-
-					if ( $child instanceof WC_Product ) {
-						$products[ $child->get_id() ] = $child;
-					}
-				}
-			}
-
-			return $products;
-		}
 
 		private static function product_matches_filter( WC_Product $product, $product_id_filter ) {
 			if ( ! $product_id_filter ) {
@@ -886,77 +727,260 @@ JS;
 		// Permission creation
 		// -------------------------------------------------------------------------
 
-		private static function handle_file_replacement( $operation, $product_id, $dry_run ) {
-			if ( ! $product_id || ! current_user_can( 'edit_post', $product_id ) ) {
-				wp_send_json_error( [ 'message' => __( 'Enter a product or variation ID you can edit.', 'ginani-wc-download-permission-repair' ) ] );
+		public static function remember_product_files( WC_Product $product ) {
+			if ( $product->get_id() && array_key_exists( 'downloads', $product->get_changes() ) ) {
+				self::$previous_files[ $product->get_id() ] = (array) get_post_meta( $product->get_id(), '_downloadable_files', true );
+			}
+		}
+
+		public static function record_product_replacements( WC_Product $product ) {
+			$product_id = $product->get_id();
+			if ( ! isset( self::$previous_files[ $product_id ] ) ) {
+				return;
 			}
 
-			$product = wc_get_product( $product_id );
-			if ( ! $product || ! $product->is_downloadable() ) {
-				wp_send_json_error( [ 'message' => __( 'Choose a downloadable product or variation.', 'ginani-wc-download-permission-repair' ) ] );
+			$previous = self::$previous_files[ $product_id ];
+			unset( self::$previous_files[ $product_id ] );
+			$current = (array) get_post_meta( $product_id, '_downloadable_files', true );
+			$removed = array_diff_key( $previous, $current );
+			$added = array_diff_key( $current, $previous );
+			if ( ! $removed || ! $added ) {
+				return;
 			}
 
-			// WooCommerce can omit invalid files from the loaded product. Read the stored
-			// list so a broken row can be selected without losing its ID or its siblings.
-			$files = get_post_meta( $product_id, '_downloadable_files', true );
-			if ( ! is_array( $files ) || ! $files ) {
-				wp_send_json_error( [ 'message' => __( 'This product has no existing file rows to replace.', 'ginani-wc-download-permission-repair' ) ] );
-			}
-
-			if ( 'list' === $operation ) {
-				$rows = [];
+			$group_by_name = static function ( array $files ) {
+				$groups = [];
 				foreach ( $files as $id => $file ) {
-					if ( isset( $file['file'] ) && is_string( $file['file'] ) ) {
-						$rows[] = [ 'id' => (string) $id, 'name' => $file['name'] ?? (string) $id, 'file' => $file['file'] ];
+					$name = trim( $file['name'] ?? '' );
+					if ( '' !== $name ) {
+						$groups[ $name ][] = $id;
 					}
 				}
-				wp_send_json_success( [ 'rows' => $rows ] );
+				return $groups;
+			};
+			$before = $group_by_name( $previous );
+			$after = $group_by_name( $current );
+			$replacements = (array) get_post_meta( $product_id, self::REPLACEMENT_META, true );
+			$original = $replacements;
+			foreach ( $before as $name => $old_ids ) {
+				$new_ids = $after[ $name ] ?? [];
+				if ( 1 !== count( $old_ids ) || 1 !== count( $new_ids ) ) {
+					continue;
+				}
+				$old_id = $old_ids[0];
+				$new_id = $new_ids[0];
+				if ( ! isset( $removed[ $old_id ], $added[ $new_id ] ) ) {
+					continue;
+				}
+				foreach ( $replacements as $ancestor => $target ) {
+					if ( $target === $old_id ) {
+						$replacements[ $ancestor ] = $new_id;
+					}
+				}
+				$replacements[ $old_id ] = $new_id;
+				unset( $replacements[ $new_id ] );
+			}
+			if ( $original !== $replacements ) {
+				update_post_meta( $product_id, self::REPLACEMENT_META, wp_slash( $replacements ) );
+			}
+		}
+
+		private static function repair_order_downloads( WC_Order $order, WC_Product $product, array $files, $quantity, $sync_current_files, $dry_run, array &$stats ) {
+			$permissions = WC_Data_Store::load( 'customer-download' )->get_downloads(
+				[
+					'order_id'   => $order->get_id(),
+					'product_id' => $product->get_id(),
+				]
+			);
+			$current = [];
+			$predecessors = [];
+			$obsolete = [];
+			$replacements = (array) get_post_meta( $product->get_id(), self::REPLACEMENT_META, true );
+			foreach ( $permissions as $permission ) {
+				$id = $permission->get_download_id();
+				if ( isset( $files[ $id ] ) ) {
+					$current[ $id ][] = $permission;
+					continue;
+				}
+				$obsolete[ $permission->get_id() ] = $permission;
+				if ( isset( $replacements[ $id ], $files[ $replacements[ $id ] ] ) ) {
+					$predecessors[ $replacements[ $id ] ][] = $permission;
+				}
 			}
 
-			$id = isset( $_POST['download_id'] ) && is_string( $_POST['download_id'] ) ? wp_unslash( $_POST['download_id'] ) : '';
-			$old_file = isset( $_POST['old_file'] ) && is_string( $_POST['old_file'] ) ? wp_unslash( $_POST['old_file'] ) : null;
-			$new_file = isset( $_POST['new_file'] ) && is_string( $_POST['new_file'] ) ? esc_url_raw( trim( wp_unslash( $_POST['new_file'] ) ), [ 'http', 'https' ] ) : '';
-			if ( ! isset( $files[ $id ]['file'] ) || $old_file !== $files[ $id ]['file'] ) {
-				wp_send_json_error( [ 'message' => __( 'The selected file changed. Reload the product files and try again.', 'ginani-wc-download-permission-repair' ) ] );
-			}
-
-			$uploads = wp_get_upload_dir();
-			$upload_url = trailingslashit( $uploads['baseurl'] );
-			$upload_root = realpath( $uploads['basedir'] );
-			$parsed = WC_Download_Handler::parse_file_path( $new_file );
-			$path = $parsed['file_path'] ? realpath( $parsed['file_path'] ) : false;
-			if ( ! $upload_root || 0 !== strpos( $new_file, $upload_url ) || ! $path || 0 !== strpos( $path, trailingslashit( $upload_root ) ) ) {
-				wp_send_json_error( [ 'message' => __( 'Choose a replacement stored in this site’s uploads directory.', 'ginani-wc-download-permission-repair' ) ] );
-			}
-
-			$download = new WC_Product_Download();
-			$download->set_id( $id );
-			$download->set_file( $new_file );
-			if ( 'usable' !== self::check_file( $download ) ) {
-				wp_send_json_error( [ 'message' => __( 'WooCommerce cannot use this replacement. Check that the file is readable, its type is allowed, and its download directory is approved.', 'ginani-wc-download-permission-repair' ) ] );
-			}
-
-			if ( $dry_run ) {
-				wp_send_json_success(
-					[ 'message' => sprintf( __( 'Dry run for product #%1$d, file %2$s: %3$s → %4$s. The download ID and customer permissions will be preserved.', 'ginani-wc-download-permission-repair' ), $product_id, $id, $old_file, $new_file ) ]
-				);
-			}
-
-			if ( $old_file !== $new_file ) {
-				$updated = $files;
-				$updated[ $id ]['file'] = $new_file;
-
-				// Compare the full stored list so a concurrent edit cannot overwrite
-				// another replacement or a product editor's changes.
-				if ( ! update_post_meta( $product_id, '_downloadable_files', wp_slash( $updated ), $files ) ) {
-					wp_send_json_error( [ 'message' => __( 'The file could not be saved. Reload the product files and try again.', 'ginani-wc-download-permission-repair' ) ] );
+			// Snapshot the existence of historical grants. A partially successful sync
+			// must not make another file eligible for a fresh limit in this request.
+			$has_history = (bool) $obsolete;
+			foreach ( $files as $id => $state ) {
+				$stats['checked_downloads']++;
+				if ( 'unusable' === $state ) {
+					$stats['unusable_files']++;
+					self::report_blocked_grant( $order, $product, $id, __( 'The configured file is unusable.', 'ginani-wc-download-permission-repair' ), $stats );
+					continue;
 				}
 
-				WC_Cache_Helper::invalidate_cache_group( 'product_' . $product_id );
-				wc_delete_product_transients( $product_id );
+				$delivery_unverified = 'unverified' === $state;
+				if ( $delivery_unverified ) {
+					$stats['unverified_files']++;
+					if ( ! isset( $current[ $id ] ) ) {
+						self::report_blocked_grant( $order, $product, $id, __( 'Verify the external file before creating or moving a grant.', 'ginani-wc-download-permission-repair' ), $stats );
+						continue;
+					}
+				}
+
+				if ( ! $order->get_order_key() ) {
+					self::report_blocked_grant( $order, $product, $id, __( 'The order has no download key.', 'ginani-wc-download-permission-repair' ), $stats );
+					continue;
+				}
+
+				$candidates = $current[ $id ] ?? [];
+				$is_current = (bool) $candidates;
+				$stats[ $is_current ? 'existing_permissions' : 'missing_permissions' ]++;
+				if ( ! $is_current && $sync_current_files ) {
+					$candidates = $predecessors[ $id ] ?? [];
+				}
+
+				if ( count( $candidates ) > 1 ) {
+					self::report_blocked_grant( $order, $product, $id, __( 'Multiple grants match this file. Review them before changing access.', 'ginani-wc-download-permission-repair' ), $stats );
+					continue;
+				}
+
+				if ( $candidates ) {
+					$permission = $candidates[0];
+					if ( ! self::repair_existing_grant( $permission, $order, $id, $dry_run, $stats ) ) {
+						self::report_blocked_grant( $order, $product, $id, __( 'The existing permission could not be updated. Retry the repair.', 'ginani-wc-download-permission-repair' ), $stats );
+						continue;
+					}
+					if ( ! $is_current ) {
+						unset( $obsolete[ $permission->get_id() ] );
+						$stats['migrated_permissions']++;
+					}
+
+					$limit = $permission->get_downloads_remaining();
+					if ( '' !== $limit && (int) $limit <= 0 ) {
+						self::report_blocked_grant( $order, $product, $id, __( 'The customer has reached the download limit.', 'ginani-wc-download-permission-repair' ), $stats );
+					} elseif ( $delivery_unverified ) {
+						self::report_blocked_grant( $order, $product, $id, __( 'Grant checked. External file delivery still needs a customer-link test.', 'ginani-wc-download-permission-repair' ), $stats );
+					} else {
+						$stats['usable_grants']++;
+					}
+					continue;
+				}
+
+				if ( $has_history ) {
+					$reason = ! $sync_current_files && ! empty( $predecessors[ $id ] )
+						? __( 'A recorded replacement is available. Enable bulk sync to carry the existing grant over.', 'ginani-wc-download-permission-repair' )
+						: __( 'An older grant exists without a confirmed replacement for this file. No new limit was issued.', 'ginani-wc-download-permission-repair' );
+					self::report_blocked_grant( $order, $product, $id, $reason, $stats );
+					continue;
+				}
+
+				if ( 0 === (int) $product->get_download_limit() ) {
+					self::report_blocked_grant( $order, $product, $id, __( 'The configured download limit is zero.', 'ginani-wc-download-permission-repair' ), $stats );
+					continue;
+				}
+
+				if ( $dry_run ) {
+					$stats['usable_grants']++;
+					continue;
+				}
+				$result = self::create_download_permission( $order, $product, $id, $quantity );
+				if ( 'created' === $result ) {
+					$stats['created_permissions']++;
+					$stats['usable_grants']++;
+				} else {
+					$stats[ 'existing' === $result ? 'existing_permissions' : 'errors' ]++;
+					self::report_blocked_grant( $order, $product, $id, __( 'The grant could not be confirmed. Retry the repair.', 'ginani-wc-download-permission-repair' ), $stats );
+				}
+			}
+			$stats['obsolete_permissions'] += count( $obsolete );
+		}
+
+		private static function report_blocked_grant( WC_Order $order, WC_Product $product, $file_id, $reason, array &$stats ) {
+			$stats['blocked_grants']++;
+			$stats['file_issues'][] = sprintf(
+				__( 'Order #%1$s, product #%2$d, file %3$s: %4$s', 'ginani-wc-download-permission-repair' ),
+				$order->get_order_number(),
+				$product->get_id(),
+				$file_id,
+				$reason
+			);
+		}
+
+		private static function repair_existing_grant( WC_Customer_Download $permission, WC_Order $order, $new_id, $dry_run, array &$stats ) {
+			global $wpdb;
+
+			$old_id = $permission->get_download_id();
+			$migrating = $old_id !== (string) $new_id;
+			$had_expiry = (bool) $permission->get_access_expires();
+			$identity_changed = $permission->get_user_id() !== $order->get_customer_id()
+				|| $permission->get_user_email() !== $order->get_billing_email()
+				|| $permission->get_order_key() !== $order->get_order_key();
+			if ( ! $migrating && ! $had_expiry && ! $identity_changed ) {
+				return true;
 			}
 
-			wp_send_json_success( [ 'message' => __( 'The file points to the replacement. Its download ID and customer permissions are unchanged.', 'ginani-wc-download-permission-repair' ) ] );
+			if ( ! $dry_run ) {
+				$product_id = $permission->get_product_id();
+				$lock = self::permission_lock_name( $order->get_id(), $product_id, $new_id );
+				if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
+					$stats['errors']++;
+					return false;
+				}
+
+				try {
+					if ( $migrating ) {
+						$conflict = WC_Data_Store::load( 'customer-download' )->get_downloads(
+							[
+								'order_id'    => $order->get_id(),
+								'product_id'  => $product_id,
+								'download_id' => $new_id,
+								'limit'       => 1,
+								'return'      => 'ids',
+							]
+						);
+						if ( $conflict ) {
+							$stats['errors']++;
+							return false;
+						}
+					}
+
+					// Update only entitlement metadata to preserve concurrent download activity.
+					$result = $wpdb->update(
+						$wpdb->prefix . 'woocommerce_downloadable_product_permissions',
+						[
+							'download_id'    => $new_id,
+							'access_expires' => null,
+							'user_email'     => $order->get_billing_email(),
+							'user_id'        => $order->get_customer_id(),
+							'order_key'      => $order->get_order_key(),
+						],
+						[
+							'permission_id' => $permission->get_id(),
+							'order_id'      => $order->get_id(),
+							'product_id'    => $product_id,
+							'download_id'   => $old_id,
+						],
+						[ '%s', '%s', '%s', '%d', '%s' ],
+						[ '%d', '%d', '%d', '%s' ]
+					);
+					if ( 1 !== $result ) {
+						$stats['errors']++;
+						return false;
+					}
+				} finally {
+					$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+				}
+			}
+
+			$stats['cleared_expiries'] += (int) $had_expiry;
+			$stats['updated_customers'] += (int) $identity_changed;
+			return true;
+		}
+
+		private static function permission_lock_name( $order_id, $product_id, $file_id ) {
+			global $wpdb;
+			return 'ginani:' . md5( $wpdb->prefix . '|' . $order_id . '|' . $product_id . '|' . $file_id );
 		}
 
 		private static function check_file( WC_Product_Download $download ) {
@@ -988,6 +1012,18 @@ JS;
 			$downloads = $product->get_downloads();
 			$stored = get_post_meta( $product->get_id(), '_downloadable_files', true );
 			$checks = [];
+			$names = [];
+			foreach ( is_array( $stored ) ? $stored : [] as $file ) {
+				$name = trim( $file['name'] ?? '' );
+				if ( '' !== $name ) {
+					$names[ $name ] = ( $names[ $name ] ?? 0 ) + 1;
+				}
+			}
+			foreach ( $names as $name => $count ) {
+				if ( $count > 1 ) {
+					$issues[] = sprintf( __( 'Product #%1$d has %2$d file rows named %3$s. Review the product before syncing versions.', 'ginani-wc-download-permission-repair' ), $product->get_id(), $count, $name );
+				}
+			}
 
 			// Include invalid stored rows that WooCommerce removed from get_downloads().
 			foreach ( array_keys( $downloads + ( is_array( $stored ) ? $stored : [] ) ) as $id ) {
@@ -1003,23 +1039,11 @@ JS;
 			return $checks;
 		}
 
-		private static function get_permission_expiry( WC_Order $order, WC_Product $product ) {
-			$days = (int) $product->get_download_expiry();
-			$base_date = $order->get_date_completed() ?? $order->get_date_paid() ?? $order->get_date_created();
-			if ( $days <= 0 || ! $base_date ) {
-				return null;
-			}
-
-			$date = clone $base_date;
-			$date->modify( '+' . $days . ' days' );
-			return $date->getTimestamp();
-		}
-
-		private static function create_download_permission( WC_Order $order, WC_Product $product, $download_id, $quantity, $expiry ) {
+		private static function create_download_permission( WC_Order $order, WC_Product $product, $download_id, $quantity ) {
 			global $wpdb;
 
 			// Serialize two repair requests for the same entitlement, then recheck the row.
-			$lock = 'ginani:' . md5( $wpdb->prefix . '|' . $order->get_id() . '|' . $product->get_id() . '|' . $download_id );
+			$lock = self::permission_lock_name( $order->get_id(), $product->get_id(), $download_id );
 			if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
 				return 'error';
 			}
@@ -1049,9 +1073,6 @@ JS;
 				$limit = (int) $product->get_download_limit();
 				$permission->set_downloads_remaining( $limit < 0 ? '' : $limit * $quantity );
 				$permission->set_access_granted( time() );
-				if ( $expiry ) {
-					$permission->set_access_expires( $expiry );
-				}
 
 				return $permission->save() ? 'created' : 'error';
 			} catch ( Exception $e ) {
