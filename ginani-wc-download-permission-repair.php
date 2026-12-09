@@ -3,7 +3,7 @@
  * Plugin Name: Ginani WooCommerce Download Permission Repair
  * Plugin URI: https://ginani.net
  * Description: Admin-only WooCommerce repair tool that scans processing and completed orders and restores missing customer permissions and synchronizes customer permissions with current product files.
- * Version: 1.5.15
+ * Version: 1.5.17
  * Author: Ginani
  * Author URI: https://ginani.net
  * License: GPL-2.0-or-later
@@ -22,7 +22,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 
 	final class Ginani_WC_Download_Permission_Repair {
 
-		const VERSION       = '1.5.15';
+		const VERSION       = '1.5.17';
 		const NONCE_ACTION  = 'ginani_repair_wc_downloads';
 		const AJAX_ACTION   = 'ginani_repair_wc_downloads';
 		const EMAIL_ACTION  = 'ginani_billing_email_review';
@@ -130,6 +130,8 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'emailApplyInterrupted' => __( 'Save interrupted. Confirmed saved:', 'ginani-wc-download-permission-repair' ),
 						'emailOrder' => __( 'Order', 'ginani-wc-download-permission-repair' ),
 						'emailSuggested' => __( 'Suggested email', 'ginani-wc-download-permission-repair' ),
+						'emailManual' => __( 'Billing email for order', 'ginani-wc-download-permission-repair' ),
+						'emailManualHint' => __( 'Type the verified billing email. It is saved to the order when you apply.', 'ginani-wc-download-permission-repair' ),
 						'emailMatch' => __( 'Match', 'ginani-wc-download-permission-repair' ),
 						'emailResult' => __( 'Result', 'ginani-wc-download-permission-repair' ),
 						'alreadyRunning' => __( 'A repair is already running.', 'ginani-wc-download-permission-repair' ),
@@ -177,6 +179,10 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'noReplacement' => __( 'No usable current file can be selected.', 'ginani-wc-download-permission-repair' ),
 						'chooseReplacement' => __( 'Select a current file', 'ginani-wc-download-permission-repair' ),
 						'confirmReplacement' => __( 'Confirm replacement', 'ginani-wc-download-permission-repair' ),
+						'alreadyCovered' => __( 'Already has this file. No action needed — older grant kept for reference:', 'ginani-wc-download-permission-repair' ),
+						'newestBadge' => __( 'newest', 'ginani-wc-download-permission-repair' ),
+						'useNewestAll' => __( 'Use newest file for every older file:', 'ginani-wc-download-permission-repair' ),
+						'applyingAll' => __( 'Recording replacements…', 'ginani-wc-download-permission-repair' ),
 						'unknownError'   => __( 'Unknown error.', 'ginani-wc-download-permission-repair' ),
 						'ajaxFailed'     => __( 'AJAX request failed.', 'ginani-wc-download-permission-repair' ),
 						'noResponse'     => __( 'No response text.', 'ginani-wc-download-permission-repair' ),
@@ -471,7 +477,10 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			d.historical_review.forEach(row => {
 				const key = row.product_id + ':' + row.old_id;
 				if (historicalGrants.has(key)) {
-					historicalGrants.get(key).count++;
+					const group = historicalGrants.get(key);
+					group.count++;
+					// Only "covered" when every order in the group already has the file.
+					group.covered = !!(group.covered && row.covered);
 				} else {
 					historicalGrants.set(key, Object.assign({ count: 1 }, row));
 				}
@@ -541,6 +550,29 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		});
 	}
 
+	function formatBytes(bytes) {
+		const n = Number(bytes) || 0;
+		if (n <= 0) return '';
+		const units = ['B', 'KB', 'MB', 'GB'];
+		let value = n;
+		let unit = 0;
+		while (value >= 1024 && unit < units.length - 1) {
+			value /= 1024;
+			unit++;
+		}
+		return (unit === 0 ? value : value.toFixed(1)) + ' ' + units[unit];
+	}
+
+	function optionLabel(option) {
+		const meta = [];
+		if (option.modified) {
+			meta.push(new Date(option.modified * 1000).toISOString().slice(0, 10));
+		}
+		if (option.size) meta.push(formatBytes(option.size));
+		const suffix = meta.length ? ' — ' + meta.join(' · ') : '';
+		return option.name + suffix + (option.newest ? ' (' + cfg.i18n.newestBadge + ')' : '');
+	}
+
 	function renderHistoricalReview() {
 		const review = $('#ginani_historical_results');
 		const body = review.find('tbody').empty();
@@ -549,50 +581,100 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			? cfg.i18n.historicalGroups + ' ' + historicalGrants.size
 			: cfg.i18n.noHistoricalGroups);
 
+		// Group by product so a product's retired files are handled together.
+		const products = new Map();
 		historicalGrants.forEach(group => {
-			const entry = $('<tr>').appendTo(body);
-			const label = '#' + group.product_id + ' ' + group.product_name;
-			const details = $('<td>').appendTo(entry);
-			$('<div>').text(label).appendTo(details);
-			$('<code>').text(group.old_id).appendTo(details);
-			const sample = $('<td>').appendTo(entry);
-			$('<div>').text(cfg.i18n.historicalCount + ' ' + group.count).appendTo(sample);
-			$('<a>').attr('href', group.order_url).text(cfg.i18n.emailOrder + ' #' + group.order_number).appendTo(sample);
-			const controls = $('<td>').appendTo(entry);
-
-			if (group.replacement) {
-				$('<span>').text(cfg.i18n.replacementRecorded + ' ' + group.replacement).appendTo(controls);
-				return;
+			if (!products.has(group.product_id)) {
+				products.set(group.product_id, { id: group.product_id, name: group.product_name, groups: [] });
 			}
-			if (!group.options.length) {
-				$('<span>').text(cfg.i18n.noReplacement).appendTo(controls);
-				return;
+			products.get(group.product_id).groups.push(group);
+		});
+
+		products.forEach(product => {
+			const options = (product.groups.find(g => g.options && g.options.length) || { options: [] }).options;
+			const newest = options.find(option => option.newest);
+			const unmapped = product.groups.filter(group => !group.replacement);
+			const grants = product.groups.reduce((sum, group) => sum + group.count, 0);
+
+			const header = $('<tr>').appendTo(body);
+			const headCell = $('<td colspan="3">').appendTo(header);
+			$('<strong>').text('#' + product.id + ' ' + product.name).appendTo(headCell);
+			$('<span>').text(' · ' + product.groups.length + ' older file(s), ' + grants + ' grant(s)').appendTo(headCell);
+
+			if (newest && unmapped.length) {
+				const bulk = $('<button type="button" class="button button-small" style="margin-left:12px">')
+					.text(cfg.i18n.useNewestAll + ' ' + optionLabel(newest))
+					.appendTo(headCell);
+				const bulkStatus = $('<span role="status" style="margin-left:8px">').appendTo(headCell);
+				bulk.on('click', async () => {
+					bulk.prop('disabled', true);
+					bulkStatus.text(cfg.i18n.applyingAll);
+					let done = 0;
+					let failed = 0;
+					for (const group of unmapped) {
+						try {
+							const result = await $.post(cfg.ajaxUrl, {
+								action: cfg.action, nonce: cfg.nonce, operation: 'confirm_replacement',
+								permission_id: group.permission_id, replacement_id: newest.id
+							});
+							if (!result.success) throw new Error(result.data.message);
+							group.replacement = optionLabel(newest);
+							done++;
+						} catch (error) {
+							failed++;
+						}
+					}
+					bulkStatus.text(done + ' ' + cfg.i18n.emailSaved + (failed ? ' · ' + failed + ' ' + cfg.i18n.emailFailed : ''));
+					renderHistoricalReview();
+				});
 			}
 
-			const select = $('<select>').attr('aria-label', cfg.i18n.chooseReplacement + ' ' + label + ' ' + group.old_id).appendTo(controls);
-			$('<option>').val('').text(cfg.i18n.chooseReplacement).appendTo(select);
-			group.options.forEach(option => {
-				$('<option>').val(option.id).text(option.name + ' (' + option.id + ')').appendTo(select);
-			});
-			const save = $('<button type="button" class="button">').text(cfg.i18n.confirmReplacement).prop('disabled', true).appendTo(controls);
-			const feedback = $('<p role="status">').appendTo(controls);
-			select.on('change', () => save.prop('disabled', !select.val()));
-			save.on('click', async () => {
-				save.prop('disabled', true);
-				select.prop('disabled', true);
-				try {
-					const result = await $.post(cfg.ajaxUrl, {
-						action: cfg.action, nonce: cfg.nonce, operation: 'confirm_replacement',
-						permission_id: group.permission_id, replacement_id: select.val()
-					});
-					if (!result.success) throw new Error(result.data.message);
-					group.replacement = select.find(':selected').text();
-					controls.text(cfg.i18n.replacementRecorded + ' ' + group.replacement);
-				} catch (error) {
-					feedback.text(error.message || cfg.i18n.ajaxFailed);
-					select.prop('disabled', false);
-					save.prop('disabled', false);
+			product.groups.forEach(group => {
+				const entry = $('<tr>').appendTo(body);
+				const label = '#' + group.product_id + ' ' + group.product_name;
+				const details = $('<td>').appendTo(entry);
+				$('<div>').text(label).appendTo(details);
+				$('<code>').text(group.old_id).appendTo(details);
+				const sample = $('<td>').appendTo(entry);
+				$('<div>').text(cfg.i18n.historicalCount + ' ' + group.count).appendTo(sample);
+				$('<a>').attr('href', group.order_url).text(cfg.i18n.emailOrder + ' #' + group.order_number).appendTo(sample);
+				const controls = $('<td>').appendTo(entry);
+
+				if (group.replacement) {
+					const message = group.covered ? cfg.i18n.alreadyCovered : cfg.i18n.replacementRecorded;
+					$('<span>').text(message + ' ' + group.replacement).appendTo(controls);
+					return;
 				}
+				if (!group.options.length) {
+					$('<span>').text(cfg.i18n.noReplacement).appendTo(controls);
+					return;
+				}
+
+				const select = $('<select>').attr('aria-label', cfg.i18n.chooseReplacement + ' ' + label + ' ' + group.old_id).appendTo(controls);
+				$('<option>').val('').text(cfg.i18n.chooseReplacement).appendTo(select);
+				group.options.forEach(option => {
+					$('<option>').val(option.id).text(optionLabel(option)).appendTo(select);
+				});
+				const save = $('<button type="button" class="button">').text(cfg.i18n.confirmReplacement).prop('disabled', true).appendTo(controls);
+				const feedback = $('<p role="status">').appendTo(controls);
+				select.on('change', () => save.prop('disabled', !select.val()));
+				save.on('click', async () => {
+					save.prop('disabled', true);
+					select.prop('disabled', true);
+					try {
+						const result = await $.post(cfg.ajaxUrl, {
+							action: cfg.action, nonce: cfg.nonce, operation: 'confirm_replacement',
+							permission_id: group.permission_id, replacement_id: select.val()
+						});
+						if (!result.success) throw new Error(result.data.message);
+						group.replacement = select.find(':selected').text();
+						controls.text(cfg.i18n.replacementRecorded + ' ' + group.replacement);
+					} catch (error) {
+						feedback.text(error.message || cfg.i18n.ajaxFailed);
+						select.prop('disabled', false);
+						save.prop('disabled', false);
+					}
+				});
 			});
 		});
 	}
@@ -646,8 +728,12 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		let rows = [];
 		let busy = false;
 
+		function isEmail(value) {
+			return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
+		}
+
 		function selectedRows() {
-			return rows.filter(row => row.token && row.checkbox.prop('checked'));
+			return rows.filter(row => row.checkbox.prop('checked') && isEmail(row.input.val().trim()));
 		}
 
 		function refreshButtons() {
@@ -655,6 +741,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			apply.prop('disabled', busy || !selectedRows().length);
 			download.prop('disabled', busy || !rows.length);
 			body.find('input').prop('disabled', busy);
+			rows.forEach(row => row.sync && row.sync());
 		}
 
 		function request(fields) {
@@ -667,16 +754,40 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		function addRow(row) {
 			const entry = $('<tr>').appendTo(body);
 			const approval = $('<td>').appendTo(entry);
-			if (row.token) {
-				row.checkbox = $('<input type="checkbox">').attr('aria-label', cfg.i18n.approveEmail + ' #' + row.number).appendTo(approval);
-			}
+			row.checkbox = $('<input type="checkbox">').attr('aria-label', cfg.i18n.approveEmail + ' #' + row.number).appendTo(approval);
 			$('<td>').append($('<a>').attr('href', row.url).text('#' + row.number)).appendTo(entry);
-			$('<td>').text(row.email).appendTo(entry);
+
+			// Every row is editable: approving the suggestion is one option, typing the
+			// verified address is the other. Rows the matcher could not resolve at all
+			// previously had no checkbox and no way to be fixed.
+			const emailCell = $('<td>').appendTo(entry);
+			row.input = $('<input type="email" class="regular-text" style="width:100%" autocomplete="off">')
+				.attr('aria-label', cfg.i18n.emailManual + ' #' + row.number)
+				.val(row.email || '')
+				.appendTo(emailCell);
+			if (row.manual_token) {
+				$('<p class="description" style="margin:4px 0 0">').text(cfg.i18n.emailManualHint).appendTo(emailCell);
+			}
+
 			const evidence = $('<td>').appendTo(entry);
 			$('<div>').text(row.reason).appendTo(evidence);
 			const details = row.evidence || [];
 			details.forEach(detail => $('<div>').text(detail).appendTo(evidence));
 			row.result = $('<div>').appendTo(evidence);
+
+			row.sync = function () {
+				const valid = isEmail(row.input.val().trim());
+				if (!valid) {
+					row.checkbox.prop('checked', false);
+				}
+				row.checkbox.prop('disabled', busy || !valid);
+			};
+			row.input.on('input', function () {
+				row.sync();
+				refreshButtons();
+			});
+
+			row.sync();
 			rows.push(row);
 		}
 
@@ -721,8 +832,18 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				for (let offset = 0; offset < selected.length; offset += cfg.batchSize) {
 					const batch = selected.slice(offset, offset + cfg.batchSize);
 					const approved = {};
-					batch.forEach(row => { approved[row.id] = row.token; });
-					const data = await request({ operation: 'apply', approved });
+					const manual = {};
+					batch.forEach(row => {
+						const value = row.input.val().trim();
+						// Unchanged suggestion uses the suggestion nonce; anything typed or
+						// changed goes through the manual path with its own nonce.
+						if (row.token && value === (row.email || '')) {
+							approved[row.id] = row.token;
+						} else {
+							manual[row.id] = { email: value, token: row.manual_token };
+						}
+					});
+					const data = await request({ operation: 'apply', approved, manual });
 					batch.forEach(row => {
 						const result = data.results[row.id];
 						row.saveStatus = result === true ? cfg.i18n.emailSaved : (result || cfg.i18n.unknownError);
@@ -731,7 +852,9 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						if (result === true) {
 							saved++;
 							row.token = '';
+							row.email = row.input.val().trim();
 							row.checkbox.remove();
+							row.input.prop('readonly', true).removeAttr('aria-invalid');
 						} else {
 							failed++;
 						}
@@ -753,7 +876,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				return '"' + cell.replace(/"/g, '""') + '"';
 			}
 			const lines = [csvCell(cfg.i18n.emailOrder) + ',' + csvCell(cfg.i18n.emailSuggested) + ',' + csvCell(cfg.i18n.emailMatch) + ',' + csvCell(cfg.i18n.emailResult)];
-			rows.forEach(row => lines.push([row.number, row.email, [row.reason].concat(row.evidence || []).join(' | '), row.saveStatus].map(csvCell).join(',')));
+			rows.forEach(row => lines.push([row.number, row.input ? row.input.val().trim() : row.email, [row.reason].concat(row.evidence || []).join(' | '), row.saveStatus].map(csvCell).join(',')));
 			const url = URL.createObjectURL(new Blob(['\ufeff', lines.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
 			const link = $('<a>').attr({ href: url, download: 'missing-billing-emails.csv' }).appendTo(document.body);
 			link[0].click();
@@ -940,7 +1063,7 @@ JS;
 							<thead><tr>
 								<th scope="col"><?php esc_html_e( 'Approve', 'ginani-wc-download-permission-repair' ); ?></th>
 								<th scope="col"><?php esc_html_e( 'Order', 'ginani-wc-download-permission-repair' ); ?></th>
-								<th scope="col"><?php esc_html_e( 'Suggested email', 'ginani-wc-download-permission-repair' ); ?></th>
+								<th scope="col"><?php esc_html_e( 'Billing email', 'ginani-wc-download-permission-repair' ); ?></th>
 								<th scope="col"><?php esc_html_e( 'Match and status', 'ginani-wc-download-permission-repair' ); ?></th>
 							</tr></thead>
 							<tbody></tbody>
@@ -995,7 +1118,8 @@ JS;
 
 			if ( 'apply' === ( $_POST['operation'] ?? '' ) ) {
 				$approved = $_POST['approved'] ?? [];
-				if ( ! is_array( $approved ) || count( $approved ) > self::BATCH_SIZE ) {
+				$manual   = $_POST['manual'] ?? [];
+				if ( ! is_array( $approved ) || ! is_array( $manual ) || ( count( $approved ) + count( $manual ) ) > self::BATCH_SIZE ) {
 					wp_send_json_error( [ 'message' => __( 'Invalid approval batch.', 'ginani-wc-download-permission-repair' ) ] );
 				}
 				$results = [];
@@ -1004,6 +1128,15 @@ JS;
 					if ( $id && is_string( $token ) ) {
 						$results[ $id ] = self::apply_billing_email( $id, wp_unslash( $token ) );
 					}
+				}
+				foreach ( $manual as $id => $payload ) {
+					$id = absint( $id );
+					if ( ! $id || ! is_array( $payload ) ) {
+						continue;
+					}
+					$email = isset( $payload['email'] ) && is_string( $payload['email'] ) ? wp_unslash( $payload['email'] ) : '';
+					$token = isset( $payload['token'] ) && is_string( $payload['token'] ) ? wp_unslash( $payload['token'] ) : '';
+					$results[ $id ] = self::apply_manual_billing_email( $id, $email, $token );
 				}
 				wp_send_json_success( [ 'results' => $results ] );
 			}
@@ -1046,6 +1179,7 @@ JS;
 					'reason'  => $suggestion['reason'],
 					'evidence' => $suggestion['evidence'] ?? [],
 					'token'   => isset( $suggestion['email'] ) ? wp_create_nonce( self::email_approval_action( $order, $suggestion ) ) : '',
+					'manual_token' => wp_create_nonce( self::manual_email_action( $order ) ),
 				];
 			}
 			wp_send_json_success( [
@@ -1196,6 +1330,50 @@ JS;
 					return __( 'Suggestion changed or expired. Scan again.', 'ginani-wc-download-permission-repair' );
 				}
 				return self::save_reviewed_billing_email( $order, $suggestion['email'] );
+			} catch ( Exception $e ) {
+				return __( 'Could not save the order.', 'ginani-wc-download-permission-repair' );
+			} finally {
+				$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $lock ) );
+			}
+		}
+
+		private static function manual_email_action( WC_Order $order ) {
+			return 'ginani_manual_billing_email_' . $order->get_id() . '_' . hash(
+				'sha256',
+				wp_json_encode( [ $order->get_billing_email( 'edit' ), $order->get_customer_id() ] )
+			);
+		}
+
+		/**
+		 * Save an address an administrator typed, rather than one the matcher suggested.
+		 * Same locking and transactional write as the suggestion path.
+		 */
+		private static function apply_manual_billing_email( $id, $email, $token ) {
+			global $wpdb;
+
+			if ( ! current_user_can( 'edit_shop_order', $id ) ) {
+				return __( 'You cannot edit this order.', 'ginani-wc-download-permission-repair' );
+			}
+
+			$email = sanitize_email( $email );
+			if ( '' === $email || ! is_email( $email ) ) {
+				return __( 'Enter a valid billing email address.', 'ginani-wc-download-permission-repair' );
+			}
+
+			$lock = 'ginani-email:' . md5( $wpdb->prefix . '|' . $id );
+			if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 5)', $lock ) ) ) {
+				return __( 'Order is busy. Retry the approval.', 'ginani-wc-download-permission-repair' );
+			}
+
+			try {
+				$order = wc_get_order( $id );
+				if ( ! $order || 'shop_order' !== $order->get_type() || ! $order->has_status( self::REPAIR_STATUSES ) || ! $order->is_download_permitted() || is_email( $order->get_billing_email( 'edit' ) ) ) {
+					return __( 'Order status or billing email changed. Scan again.', 'ginani-wc-download-permission-repair' );
+				}
+				if ( ! wp_verify_nonce( $token, self::manual_email_action( $order ) ) ) {
+					return __( 'This form expired. Scan the orders again.', 'ginani-wc-download-permission-repair' );
+				}
+				return self::save_reviewed_billing_email( $order, $email );
 			} catch ( Exception $e ) {
 				return __( 'Could not save the order.', 'ginani-wc-download-permission-repair' );
 			} finally {
@@ -1860,8 +2038,15 @@ JS;
 				if ( current_user_can( 'edit_post', $product->get_id() ) ) {
 					foreach ( $product->get_downloads() as $id => $download ) {
 						if ( 'usable' === ( $files[ $id ] ?? '' ) ) {
-							$options[] = [ 'id' => $id, 'name' => $download->get_name() ];
+							$options[] = self::describe_download_file( $download );
 						}
+					}
+					// Newest first so the latest version is the obvious choice.
+					usort( $options, static function ( $a, $b ) {
+						return ( $b['modified'] ?? 0 ) <=> ( $a['modified'] ?? 0 );
+					} );
+					if ( $options ) {
+						$options[0]['newest'] = true;
 					}
 				}
 				foreach ( $obsolete as $permission ) {
@@ -1872,12 +2057,40 @@ JS;
 						'product_name'  => $product->get_name(),
 						'old_id'        => $old_id,
 						'replacement'   => $replacements[ $old_id ] ?? '',
+						// True when this order already holds a grant for the replacement
+						// file, so there is nothing left to carry over.
+						'covered'       => isset( $replacements[ $old_id ], $current[ $replacements[ $old_id ] ] ),
 						'order_number'  => $order->get_order_number(),
 						'order_url'     => $order->get_edit_order_url(),
 						'options'       => $options,
 					];
 				}
 			}
+		}
+
+		/**
+		 * Describe one file row so the review list can show which version is newest.
+		 * Metadata is advisory: unreadable or remote files simply report no dates.
+		 */
+		private static function describe_download_file( WC_Product_Download $download ) {
+			$option = [
+				'id'       => $download->get_id(),
+				'name'     => $download->get_name(),
+				'size'     => 0,
+				'modified' => 0,
+			];
+
+			try {
+				$parsed = WC_Download_Handler::parse_file_path( $download->get_file() );
+				if ( empty( $parsed['remote_file'] ) && is_string( $parsed['file_path'] ) && is_file( $parsed['file_path'] ) ) {
+					$option['size']     = (int) @filesize( $parsed['file_path'] );
+					$option['modified'] = (int) @filemtime( $parsed['file_path'] );
+				}
+			} catch ( Throwable $e ) {
+				// Keep the row usable even when the path cannot be parsed.
+			}
+
+			return $option;
 		}
 
 		/**

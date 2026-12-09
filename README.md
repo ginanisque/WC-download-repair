@@ -40,6 +40,20 @@ Run a dry run, then open **Review historical download grants** on the repair pag
 
 The **Review missing billing emails** section on the same page handles missing emails separately.
 
+## Auto-map single-file replacements
+
+When a product's file was replaced before the plugin recorded the change, every older order holds a grant for a retired file ID and the repair holds new grants back for review. If the product has **exactly one** usable download file, the replacement is unambiguous, so **Single-file auto-map** can resolve it without confirming each product by hand.
+
+Tick that box, run a dry run, then run live. A retired grant is mapped to the single current file, the mapping is saved on the product (so later runs treat it as a normal recorded replacement), and the grant is carried over with its remaining count and download history. Products with more than one configured file are never auto-mapped, and an order holding more than one retired grant for the same product stays in the review list rather than picking one.
+
+## Manage missing billing emails
+
+Repair skips any order without a valid billing email, because a download permission must be tied to one. **Review missing billing emails** scans eligible Processing and Completed orders and shows each one with an editable **Billing email** field.
+
+The scanner pre-fills a suggestion when it can tie the order to an account by linked customer, or for guest orders by full name plus phone or billing address. You can accept that, or type the verified address yourself — every row is editable, including orders the matcher could not resolve at all, which previously offered no action.
+
+Select the rows to fix and apply them together. Each save re-checks under a lock that the order is still Processing or Completed, still permits downloads, and still has no valid billing email, so a stale browser tab cannot overwrite an address that has since been set. Invalid addresses are rejected. Run the download repair again afterwards.
+
 ## Repair missing permissions
 
 For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and the purchased quantity remaining after item refunds. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.
