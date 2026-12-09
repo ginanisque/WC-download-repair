@@ -28,6 +28,12 @@ A recorded replacement keeps the permission's remaining count and download histo
 
 Two rows still saved on a product are two current downloads. Remove an obsolete row from the product only after confirming which file the customer should retain. A blocked or exhausted current grant stays subject to its original limits. Remote and shortcode-based files need a customer-link test. The repair can update an existing grant for these files, but holds new grants and file-ID changes for review.
 
+## Diagnose a single order
+
+Enter the internal **Order ID** from the WooCommerce edit screen URL in **Repair Settings**. Leave Product ID blank to check all purchased products, and start with **Dry run only**. The log identifies unchecked items such as a missing original variation, a refunded item, a product without downloadable files, or an order without download access. This mode works on one order and ignores the bulk date range.
+
+A single-order run reports the stored file path and checks the file WooCommerce resolves for the customer. A readable replacement can pass even when the original local path is missing. Dry-run results are provisional. Live repair rechecks new and moved grants after saving them and rolls back the write if the resolved file is unusable or unverified. The check opens local files without requesting customer links or consuming downloads. Bulk checks use configured file and permission data without confirming customer delivery.
+
 ## Repair missing permissions
 
 For products whose file IDs are already correct, ordinary repair can add missing grants using the current product limit and the purchased quantity remaining after item refunds. Use dry run first. Repair clears expiry dates and corrects permission details using the order’s current billing email, customer ID, and order key. It preserves the grant's download counts and history. Missing permissions have no date limit. If another file ID already has a grant for the order and product, enable bulk sync to carry over a recorded replacement. The tool reports ambiguous grants, exhausted limits, and file delivery issues by order and product.
