@@ -3,7 +3,7 @@
  * Plugin Name: Ginani WooCommerce Download Permission Repair
  * Plugin URI: https://ginani.net
  * Description: Admin-only WooCommerce repair tool that scans processing and completed orders and restores missing customer permissions and synchronizes customer permissions with current product files.
- * Version: 1.5.11
+ * Version: 1.5.15
  * Author: Ginani
  * Author URI: https://ginani.net
  * License: GPL-2.0-or-later
@@ -22,7 +22,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 
 	final class Ginani_WC_Download_Permission_Repair {
 
-		const VERSION       = '1.5.11';
+		const VERSION       = '1.5.15';
 		const NONCE_ACTION  = 'ginani_repair_wc_downloads';
 		const AJAX_ACTION   = 'ginani_repair_wc_downloads';
 		const EMAIL_ACTION  = 'ginani_billing_email_review';
@@ -33,6 +33,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		const REPLACEMENT_META = '_ginani_download_replacements';
 
 		private static $previous_files = [];
+		private static $auto_mapped = [];
 
 		const ASSET_HANDLE  = 'ginani-repair-wc-downloads';
 
@@ -155,12 +156,17 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'blockedOrders' => __( 'Orders blocked by WooCommerce download rules:', 'ginani-wc-download-permission-repair' ),
 						'updatedCustomers' => __( 'Permission customer details corrected (planned in dry run):', 'ginani-wc-download-permission-repair' ),
 						'clearedExpiries' => __( 'Expiry dates cleared (planned in dry run):', 'ginani-wc-download-permission-repair' ),
+						'autoMapped' => __( 'Retired file replacements auto-mapped:', 'ginani-wc-download-permission-repair' ),
+						'updatedCustomersLive' => __( 'Permission customer details corrected:', 'ginani-wc-download-permission-repair' ),
+						'clearedExpiriesLive' => __( 'Expiry dates cleared:', 'ginani-wc-download-permission-repair' ),
+						'migratedPermissionsLive' => __( 'Permissions carried over:', 'ginani-wc-download-permission-repair' ),
 						'availableProducts' => __( 'Products with verified local download files:', 'ginani-wc-download-permission-repair' ),
 						'projectedAccess' => __( 'Provisional grants (new grants rechecked after saving):', 'ginani-wc-download-permission-repair' ),
 						'bulkProjectedAccess' => __( 'Grants expected to pass bulk checks (customer delivery unchecked):', 'ginani-wc-download-permission-repair' ),
 						'bulkCheckedAccess' => __( 'Grants that passed bulk checks (customer delivery unchecked):', 'ginani-wc-download-permission-repair' ),
 						'confirmedAccess' => __( 'Order-file grants that passed the single-order checks:', 'ginani-wc-download-permission-repair' ),
 						'blockedAccess' => __( 'Order-file grants requiring review:', 'ginani-wc-download-permission-repair' ),
+						'blockedReasons' => __( 'Why grants were not created (by reason, most common first):', 'ginani-wc-download-permission-repair' ),
 						'noAvailableProducts' => __( 'No local product files were verified in this run.', 'ginani-wc-download-permission-repair' ),
 						'obsoletePermissions' => __( 'Historical permissions retained for review:', 'ginani-wc-download-permission-repair' ),
 						'migratedPermissions' => __( 'Permissions carried over (planned in dry run):', 'ginani-wc-download-permission-repair' ),
@@ -174,6 +180,13 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 						'unknownError'   => __( 'Unknown error.', 'ginani-wc-download-permission-repair' ),
 						'ajaxFailed'     => __( 'AJAX request failed.', 'ginani-wc-download-permission-repair' ),
 						'noResponse'     => __( 'No response text.', 'ginani-wc-download-permission-repair' ),
+						'confirmLive'     => __( 'This will permanently update customer download permissions and product file mappings. Make sure you have a backup. Continue?', 'ginani-wc-download-permission-repair' ),
+						'statusRunning'   => __( 'Repair in progress…', 'ginani-wc-download-permission-repair' ),
+						'statusDone'      => __( 'Run complete.', 'ginani-wc-download-permission-repair' ),
+						'statusAborted'   => __( 'Run stopped.', 'ginani-wc-download-permission-repair' ),
+						'runSummary'      => __( 'Run summary', 'ginani-wc-download-permission-repair' ),
+						'copyLog'         => __( 'Copy log', 'ginani-wc-download-permission-repair' ),
+						'logLabel'        => __( 'Log', 'ginani-wc-download-permission-repair' ),
 					],
 				]
 			);
@@ -195,15 +208,89 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				#ginani-repair-wrap .ginani-actions { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
 				#ginani_repair_log {
 					background: #111;
-					color: #0f0;
+					color: #b6ffb6;
 					padding: 16px;
 					min-height: 260px;
-					max-width: 980px;
+					max-height: 520px;
 					overflow: auto;
 					white-space: pre-wrap;
+					word-break: break-word;
 					font-family: monospace;
 					font-size: 13px;
 					line-height: 1.5;
+					margin: 0;
+					border-radius: 0 0 4px 4px;
+				}
+				#ginani-repair-wrap .ginani-log {
+					max-width: 980px;
+					border: 1px solid #ccd0d4;
+					border-radius: 4px;
+					background: #111;
+				}
+				#ginani-repair-wrap .ginani-log-toolbar {
+					display: flex;
+					gap: 8px;
+					align-items: center;
+					padding: 8px 10px;
+					background: #f6f7f7;
+					border-bottom: 1px solid #ccd0d4;
+					border-radius: 4px 4px 0 0;
+				}
+				#ginani-repair-wrap .ginani-log-title {
+					font-weight: 600;
+					margin-right: auto;
+				}
+				#ginani-repair-wrap .ginani-status {
+					font-weight: 600;
+					margin: 0 0 10px;
+				}
+				#ginani-repair-wrap .ginani-progress {
+					height: 6px;
+					border-radius: 3px;
+					background: #e2e4e7;
+					overflow: hidden;
+					max-width: 980px;
+					margin: 0 0 16px;
+				}
+				#ginani-repair-wrap .ginani-progress-bar {
+					height: 100%;
+					width: 40%;
+					border-radius: 3px;
+					background: #2271b1;
+					animation: ginani-progress 1.1s ease-in-out infinite;
+				}
+				@keyframes ginani-progress {
+					0% { margin-left: -40%; }
+					100% { margin-left: 100%; }
+				}
+				#ginani-repair-wrap .ginani-summary {
+					max-width: 980px;
+					margin: 0 0 16px;
+				}
+				#ginani-repair-wrap .ginani-summary h3 {
+					margin: 0 0 10px;
+				}
+				#ginani-repair-wrap .ginani-summary-grid {
+					display: grid;
+					grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+					gap: 10px;
+				}
+				#ginani-repair-wrap .ginani-stat {
+					background: #fff;
+					border: 1px solid #ccd0d4;
+					border-radius: 4px;
+					padding: 10px 12px;
+				}
+				#ginani-repair-wrap .ginani-stat-value {
+					font-size: 22px;
+					font-weight: 600;
+					line-height: 1.2;
+					color: #1d2327;
+				}
+				#ginani-repair-wrap .ginani-stat-value.ginani-warn { color: #d63638; }
+				#ginani-repair-wrap .ginani-stat-label {
+					color: #50575e;
+					font-size: 12px;
 				}
 			';
 		}
@@ -241,8 +328,10 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			blocked_orders:       0,
 			missing_billing_email: 0,
 			cleared_expiries:      0,
+			auto_mapped_replacements: 0,
 			updated_customers:    0,
-			errors:               0
+			errors:               0,
+			blocked_reasons:      {}
 		};
 	}
 
@@ -252,11 +341,31 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		$box[0].scrollTop = $box[0].scrollHeight;
 	}
 
+	function copyText(text) {
+		if (navigator.clipboard && navigator.clipboard.writeText) {
+			navigator.clipboard.writeText(text).catch(function () { legacyCopy(text); });
+		} else {
+			legacyCopy(text);
+		}
+	}
+
+	function legacyCopy(text) {
+		const ta = document.createElement('textarea');
+		ta.value = text;
+		ta.style.position = 'fixed';
+		ta.style.opacity = '0';
+		document.body.appendChild(ta);
+		ta.select();
+		try { document.execCommand('copy'); } catch (err) {}
+		document.body.removeChild(ta);
+	}
+
 	function setRunning(state) {
 		running = state;
 		$('#ginani_start_repair').prop('disabled', state);
 		$('#ginani_stop_repair').prop('disabled', !state);
 		$('#ginani-repair-wrap .form-table :input').prop('disabled', state);
+		$('#ginani_progress').prop('hidden', !state);
 		if (!state) {
 			abortRequested = false;
 		}
@@ -265,6 +374,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 	function startRepair() {
 		if (running) {
 			log(cfg.i18n.alreadyRunning);
+			return;
+		}
+
+		const dryRun = $('#ginani_dry_run').is(':checked');
+		if (!dryRun && !window.confirm(cfg.i18n.confirmLive)) {
 			return;
 		}
 
@@ -278,9 +392,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		$('#ginani_historical_results tbody').empty();
 		$('#ginani_historical_status').text(cfg.i18n.starting);
 		$('#ginani_repair_log').text('');
+		$('#ginani_summary').prop('hidden', true);
+		$('#ginani_summary .ginani-summary-grid').empty();
 		setRunning(true);
+		$('#ginani_repair_status').text(cfg.i18n.statusRunning);
 
-		const dryRun = $('#ginani_dry_run').is(':checked');
 		log(cfg.i18n.starting);
 		log(dryRun ? cfg.i18n.modeDryRun : cfg.i18n.modeLive);
 		log(cfg.i18n.statusLine);
@@ -300,6 +416,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		if (abortRequested) {
 			log(cfg.i18n.separator);
 			log(cfg.i18n.aborted);
+			$('#ginani_repair_status').text(cfg.i18n.statusAborted);
 			setRunning(false);
 			return;
 		}
@@ -313,13 +430,15 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			date_from:          $('#ginani_date_from').val(),
 			date_to:            $('#ginani_date_to').val(),
 			dry_run:            $('#ginani_dry_run').is(':checked') ? 1 : 0,
-			sync_current_files: $('#ginani_sync_current_files').is(':checked') ? 1 : 0
+			sync_current_files: $('#ginani_sync_current_files').is(':checked') ? 1 : 0,
+			auto_single_file:   $('#ginani_auto_single_file').is(':checked') ? 1 : 0
 		}, repairScan))
 		.done(function (response) {
 			if (!response || !response.success) {
 				log('ERROR: ' + (response && response.data && response.data.message
 					? response.data.message
 					: cfg.i18n.unknownError));
+				$('#ginani_repair_status').text(cfg.i18n.ajaxFailed);
 				setRunning(false);
 				return;
 			}
@@ -342,7 +461,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			totals.blocked_orders       += d.blocked_orders;
 			totals.missing_billing_email += d.missing_billing_email;
 			totals.cleared_expiries      += d.cleared_expiries;
+			totals.auto_mapped_replacements += d.auto_mapped_replacements;
 			totals.updated_customers    += d.updated_customers;
+			Object.entries(d.blocked_reasons || {}).forEach(([reason, count]) => {
+				totals.blocked_reasons[reason] = (totals.blocked_reasons[reason] || 0) + count;
+			});
 			d.file_issues.forEach(issue => log(issue));
 			Object.values(d.available_products).forEach(product => availableProducts.set(product.id, product));
 			d.historical_review.forEach(row => {
@@ -366,6 +489,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 			);
 
 			if (d.done || abortRequested) {
+				$('#ginani_repair_status').text(abortRequested ? cfg.i18n.statusAborted : cfg.i18n.statusDone);
 				log(cfg.i18n.separator);
 				log(abortRequested ? cfg.i18n.aborted : cfg.i18n.finished);
 				log(cfg.i18n.totalOrders  + ' ' + totals.scanned_orders);
@@ -376,23 +500,30 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				log(cfg.i18n.skipped      + ' ' + totals.skipped_items);
 				log(cfg.i18n.obsoletePermissions + ' ' + totals.obsolete_permissions);
 				renderHistoricalReview();
-				log(cfg.i18n.migratedPermissions + ' ' + totals.migrated_permissions);
 				const preview = $('#ginani_dry_run').is(':checked');
+				log((preview ? cfg.i18n.migratedPermissions : cfg.i18n.migratedPermissionsLive) + ' ' + totals.migrated_permissions);
 				const grantLabel = $('#ginani_order_id').val()
 					? (preview ? cfg.i18n.projectedAccess : cfg.i18n.confirmedAccess)
 					: (preview ? cfg.i18n.bulkProjectedAccess : cfg.i18n.bulkCheckedAccess);
 				log(grantLabel + ' ' + totals.usable_grants);
 				log(cfg.i18n.blockedAccess + ' ' + totals.blocked_grants);
+				const reasons = Object.entries(totals.blocked_reasons).sort((a, b) => b[1] - a[1]);
+				if (reasons.length) {
+					log(cfg.i18n.blockedReasons);
+					reasons.forEach(([reason, count]) => log('  ' + reason + ' (' + count + ')'));
+				}
 				log(cfg.i18n.unusableFiles + ' ' + totals.unusable_files);
 				log(cfg.i18n.unverifiedFiles + ' ' + totals.unverified_files);
 				log(cfg.i18n.missingBillingEmail + ' ' + totals.missing_billing_email);
 				log(cfg.i18n.blockedOrders + ' ' + totals.blocked_orders);
-				log(cfg.i18n.updatedCustomers + ' ' + totals.updated_customers);
-				log(cfg.i18n.clearedExpiries + ' ' + totals.cleared_expiries);
+				log((preview ? cfg.i18n.updatedCustomers : cfg.i18n.updatedCustomersLive) + ' ' + totals.updated_customers);
+				log((preview ? cfg.i18n.clearedExpiries : cfg.i18n.clearedExpiriesLive) + ' ' + totals.cleared_expiries);
+				log(cfg.i18n.autoMapped + ' ' + totals.auto_mapped_replacements);
 				log(cfg.i18n.errors       + ' ' + totals.errors);
 				log(cfg.i18n.separator);
 				log(availableProducts.size ? cfg.i18n.availableProducts : cfg.i18n.noAvailableProducts);
 				availableProducts.forEach(product => log('#' + product.id + ' ' + product.name + ' (' + product.verified + '/' + product.configured + ')'));
+				renderSummary(preview);
 				setRunning(false);
 				return;
 			}
@@ -405,6 +536,7 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 		.fail(function (xhr) {
 			log(cfg.i18n.ajaxFailed);
 			log(xhr.responseText || cfg.i18n.noResponse);
+			$('#ginani_repair_status').text(cfg.i18n.ajaxFailed);
 			setRunning(false);
 		});
 	}
@@ -463,6 +595,42 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				}
 			});
 		});
+	}
+
+	function labelFor(key, liveKey, preview) {
+		return preview ? cfg.i18n[key] : cfg.i18n[liveKey];
+	}
+
+	function renderSummary(preview) {
+		const items = [
+			{ label: cfg.i18n.totalOrders, value: totals.scanned_orders },
+			{ label: cfg.i18n.totalChecked, value: totals.checked_downloads },
+			{ label: cfg.i18n.existing, value: totals.existing_permissions },
+			{ label: cfg.i18n.missing, value: totals.missing_permissions },
+			{ label: cfg.i18n.created, value: totals.created_permissions },
+			{ label: cfg.i18n.skipped, value: totals.skipped_items },
+			{ label: cfg.i18n.obsoletePermissions, value: totals.obsolete_permissions },
+			{ label: labelFor('migratedPermissions', 'migratedPermissionsLive', preview), value: totals.migrated_permissions },
+			{ label: cfg.i18n.blockedAccess, value: totals.blocked_grants },
+			{ label: cfg.i18n.unusableFiles, value: totals.unusable_files },
+			{ label: cfg.i18n.unverifiedFiles, value: totals.unverified_files },
+			{ label: cfg.i18n.missingBillingEmail, value: totals.missing_billing_email },
+			{ label: cfg.i18n.blockedOrders, value: totals.blocked_orders },
+			{ label: labelFor('updatedCustomers', 'updatedCustomersLive', preview), value: totals.updated_customers },
+			{ label: labelFor('clearedExpiries', 'clearedExpiriesLive', preview), value: totals.cleared_expiries },
+			{ label: cfg.i18n.autoMapped, value: totals.auto_mapped_replacements },
+			{ label: cfg.i18n.errors, value: totals.errors }
+		];
+
+		const grid = $('#ginani_summary .ginani-summary-grid').empty();
+		items.forEach(item => {
+			const label = String(item.label || '');
+			const clean = label.slice(-1) === ':' ? label.slice(0, -1) : label;
+			const stat = $('<div class="ginani-stat">').appendTo(grid);
+			$('<div class="ginani-stat-value">').text(item.value).appendTo(stat);
+			$('<div class="ginani-stat-label">').text(clean).appendTo(stat);
+		});
+		$('#ginani_summary').prop('hidden', false);
 	}
 
 	function initEmailReview() {
@@ -613,6 +781,11 @@ if ( ! class_exists( 'Ginani_WC_Download_Permission_Repair' ) ) {
 				$('#ginani_repair_log').text('');
 			}
 		});
+
+		$('#ginani_copy_log').on('click', function (e) {
+			e.preventDefault();
+			copyText($('#ginani_repair_log').text());
+		});
 	});
 })(jQuery);
 JS;
@@ -731,6 +904,16 @@ JS;
 								<p class="description"><?php esc_html_e( 'Leave Product ID blank to sync all products on processing and completed orders in the date range. Sync carries over existing permissions when a replacement was recorded. Unmatched historical permissions and files still listed on the product are kept.', 'ginani-wc-download-permission-repair' ); ?></p>
 							</td>
 						</tr>
+						<tr>
+							<th scope="row"><?php esc_html_e( 'Single-file auto-map', 'ginani-wc-download-permission-repair' ); ?></th>
+							<td>
+								<label>
+									<input type="checkbox" id="ginani_auto_single_file">
+									<?php esc_html_e( 'Treat an older grant as replaced when the product has exactly one usable download file', 'ginani-wc-download-permission-repair' ); ?>
+								</label>
+								<p class="description"><?php esc_html_e( 'For products whose file was replaced but whose old-to-new mapping was never recorded. Only applies when exactly one usable file exists, so the replacement is unambiguous; products with more than one file are never auto-mapped. The mapping is saved on the product and the existing grant is carried over with its remaining count. Schedule a backup before running live.', 'ginani-wc-download-permission-repair' ); ?></p>
+							</td>
+						</tr>
 					</table>
 
 					<div class="ginani-actions">
@@ -739,9 +922,6 @@ JS;
 						</button>
 						<button class="button button-secondary" id="ginani_stop_repair" disabled>
 							<?php esc_html_e( 'Stop', 'ginani-wc-download-permission-repair' ); ?>
-						</button>
-						<button class="button" id="ginani_clear_log">
-							<?php esc_html_e( 'Clear Log', 'ginani-wc-download-permission-repair' ); ?>
 						</button>
 					</div>
 				</div>
@@ -783,7 +963,22 @@ JS;
 				</div>
 
 				<h2><?php esc_html_e( 'Progress', 'ginani-wc-download-permission-repair' ); ?></h2>
-				<pre id="ginani_repair_log"></pre>
+				<p id="ginani_repair_status" class="ginani-status" role="status" aria-live="polite"><?php esc_html_e( 'Ready. Choose your options and run a dry run first.', 'ginani-wc-download-permission-repair' ); ?></p>
+				<div id="ginani_progress" class="ginani-progress" hidden><div class="ginani-progress-bar"></div></div>
+
+				<div id="ginani_summary" class="ginani-summary" hidden>
+					<h3><?php esc_html_e( 'Run summary', 'ginani-wc-download-permission-repair' ); ?></h3>
+					<div class="ginani-summary-grid"></div>
+				</div>
+
+				<div class="ginani-log">
+					<div class="ginani-log-toolbar">
+						<span class="ginani-log-title"><?php esc_html_e( 'Log', 'ginani-wc-download-permission-repair' ); ?></span>
+						<button type="button" class="button button-small" id="ginani_copy_log"><?php esc_html_e( 'Copy log', 'ginani-wc-download-permission-repair' ); ?></button>
+						<button type="button" class="button button-small" id="ginani_clear_log"><?php esc_html_e( 'Clear Log', 'ginani-wc-download-permission-repair' ); ?></button>
+					</div>
+					<pre id="ginani_repair_log" tabindex="0" aria-live="polite"></pre>
+				</div>
 			</div>
 			<?php
 		}
@@ -1213,13 +1408,13 @@ JS;
 
 		public static function ajax_repair_downloads() {
 			if ( ! current_user_can( 'manage_woocommerce' ) || ! current_user_can( 'edit_shop_orders' ) ) {
-				wp_send_json_error( [ 'message' => 'Permission denied.' ] );
+				wp_send_json_error( [ 'message' => __( 'Permission denied.', 'ginani-wc-download-permission-repair' ) ] );
 			}
 
 			check_ajax_referer( self::NONCE_ACTION, 'nonce' );
 
 			if ( ! class_exists( 'WooCommerce' ) ) {
-				wp_send_json_error( [ 'message' => 'WooCommerce is not active.' ] );
+				wp_send_json_error( [ 'message' => __( 'WooCommerce is not active.', 'ginani-wc-download-permission-repair' ) ] );
 			}
 
 			if ( 'confirm_replacement' === ( $_POST['operation'] ?? '' ) ) {
@@ -1233,6 +1428,7 @@ JS;
 			$date_to            = isset( $_POST['date_to'] )    ? sanitize_text_field( wp_unslash( $_POST['date_to'] ) )   : '';
 			$dry_run            = ( $_POST['dry_run'] ?? '' ) !== '0';
 			$sync_current_files = ! empty( $_POST['sync_current_files'] );
+			$auto_single_file   = ! empty( $_POST['auto_single_file'] );
 			if ( $sync_current_files && $product_id_filter && ( ! current_user_can( 'edit_post', $product_id_filter ) || ! wc_get_product( $product_id_filter ) ) ) {
 				wp_send_json_error( [ 'message' => __( 'Enter the ID of the product or variation you can edit to run bulk regeneration.', 'ginani-wc-download-permission-repair' ) ] );
 			}
@@ -1284,8 +1480,10 @@ JS;
 				'missing_billing_email' => 0,
 				'cleared_expiries'     => 0,
 				'updated_customers'   => 0,
+				'auto_mapped_replacements' => 0,
 				'file_issues'          => [],
 				'available_products'  => [],
+				'blocked_reasons'      => [],
 				'errors'               => 0,
 				'done'                 => $done,
 			] + $cursor;
@@ -1377,7 +1575,7 @@ JS;
 						$stats['skipped_items']++;
 						continue;
 					}
-					self::repair_order_downloads( $order, $product, $file_checks[ $product_id ], $purchase['quantity'], $sync_current_files, $dry_run, $stats, (bool) $order_id_filter );
+					self::repair_order_downloads( $order, $product, $file_checks[ $product_id ], $purchase['quantity'], $sync_current_files, $dry_run, $stats, (bool) $order_id_filter, $auto_single_file );
 				}
 			}
 
@@ -1495,7 +1693,7 @@ JS;
 			}
 		}
 
-		private static function repair_order_downloads( WC_Order $order, WC_Product $product, array $files, $quantity, $sync_current_files, $dry_run, array &$stats, $check_customer_path ) {
+		private static function repair_order_downloads( WC_Order $order, WC_Product $product, array $files, $quantity, $sync_current_files, $dry_run, array &$stats, $check_customer_path, $auto_single_file = false ) {
 			$permissions = WC_Data_Store::load( 'customer-download' )->get_downloads(
 				[
 					'order_id'   => $order->get_id(),
@@ -1505,7 +1703,20 @@ JS;
 			$current = [];
 			$predecessors = [];
 			$obsolete = [];
+			$auto_map = [];
 			$replacements = (array) get_post_meta( $product->get_id(), self::REPLACEMENT_META, true );
+
+			// Optional: with exactly one usable file on the product, a grant for a
+			// retired file can only have been replaced by that file, so the mapping
+			// is unambiguous. Anything else stays behind the manual review step.
+			$auto_target = '';
+			if ( $auto_single_file && 1 === count( $files ) && current_user_can( 'edit_post', $product->get_id() ) ) {
+				$only_id = array_key_first( $files );
+				if ( 'usable' === $files[ $only_id ] ) {
+					$auto_target = (string) $only_id;
+				}
+			}
+
 			foreach ( $permissions as $permission ) {
 				$id = $permission->get_download_id();
 				if ( isset( $files[ $id ] ) ) {
@@ -1513,9 +1724,18 @@ JS;
 					continue;
 				}
 				$obsolete[ $permission->get_id() ] = $permission;
-				if ( isset( $replacements[ $id ], $files[ $replacements[ $id ] ] ) ) {
-					$predecessors[ $replacements[ $id ] ][] = $permission;
+				$target = $replacements[ $id ] ?? '';
+				if ( '' === $target && '' !== $auto_target ) {
+					$target = $auto_target;
+					$auto_map[ $id ] = $auto_target;
 				}
+				if ( '' !== $target && isset( $files[ $target ] ) ) {
+					$predecessors[ $target ][] = $permission;
+				}
+			}
+
+			if ( $auto_map ) {
+				self::record_auto_replacements( $product, $auto_map, $dry_run, $stats );
 			}
 
 			// Snapshot the existence of historical grants. A partially successful sync
@@ -1546,7 +1766,7 @@ JS;
 				$candidates = $current[ $id ] ?? [];
 				$is_current = (bool) $candidates;
 				$stats[ $is_current ? 'existing_permissions' : 'missing_permissions' ]++;
-				if ( ! $is_current && $sync_current_files ) {
+				if ( ! $is_current && ( $sync_current_files || '' !== $auto_target ) ) {
 					$candidates = $predecessors[ $id ] ?? [];
 				}
 
@@ -1562,13 +1782,13 @@ JS;
 						$projected = clone $permission;
 						self::set_permission_recipient( $projected, $order, $id );
 						[ $delivery_state, $delivery_issue ] = self::check_customer_file( $order, $product, $projected, $id );
-						if ( ! self::allow_delivery_change( $delivery_state, $delivery_issue, $order, $product, $id, $stats, $is_current, $delivery_unverified ) ) {
+						if ( ! self::allow_delivery_change( $delivery_state, $delivery_issue, $order, $product, $id, $stats, $is_current, $delivery_unverified, $check_customer_path ) ) {
 							continue;
 						}
 					}
 					$result = self::repair_existing_grant( $permission, $order, $product, $id, $dry_run, $stats, $check_customer_path );
 					if ( is_wp_error( $result ) ) {
-						self::allow_delivery_change( $result->get_error_code(), $result->get_error_message(), $order, $product, $id, $stats, false, $delivery_unverified );
+						self::allow_delivery_change( $result->get_error_code(), $result->get_error_message(), $order, $product, $id, $stats, false, $delivery_unverified, $check_customer_path );
 						continue;
 					}
 					if ( ! $result ) {
@@ -1607,7 +1827,7 @@ JS;
 				$permission = self::build_download_permission( $order, $product, $id, $quantity );
 				if ( $check_customer_path ) {
 					[ $delivery_state, $delivery_issue ] = self::check_customer_file( $order, $product, $permission, $id );
-					if ( ! self::allow_delivery_change( $delivery_state, $delivery_issue, $order, $product, $id, $stats, false, $delivery_unverified ) ) {
+					if ( ! self::allow_delivery_change( $delivery_state, $delivery_issue, $order, $product, $id, $stats, false, $delivery_unverified, $check_customer_path ) ) {
 						continue;
 					}
 				}
@@ -1617,7 +1837,7 @@ JS;
 				}
 				$result = self::create_download_permission( $order, $product, $permission, $check_customer_path );
 				if ( is_wp_error( $result ) ) {
-					self::allow_delivery_change( $result->get_error_code(), $result->get_error_message(), $order, $product, $id, $stats, false, $delivery_unverified );
+					self::allow_delivery_change( $result->get_error_code(), $result->get_error_message(), $order, $product, $id, $stats, false, $delivery_unverified, $check_customer_path );
 					continue;
 				}
 				if ( 'created' === $result ) {
@@ -1660,8 +1880,48 @@ JS;
 			}
 		}
 
+		/**
+		 * Persist unambiguous single-file replacements so later runs treat them as
+		 * normal recorded replacements. A dry run previews the outcome without saving.
+		 */
+		private static function record_auto_replacements( WC_Product $product, array $auto_map, $dry_run, array &$stats ) {
+			$product_id = $product->get_id();
+			if ( isset( self::$auto_mapped[ $product_id ] ) ) {
+				return;
+			}
+			self::$auto_mapped[ $product_id ] = true;
+
+			$previous = get_post_meta( $product_id, self::REPLACEMENT_META, true );
+			$replacements = is_array( $previous ) ? $previous : [];
+			$added = [];
+			foreach ( $auto_map as $old_id => $new_id ) {
+				if ( isset( $replacements[ $old_id ] ) ) {
+					continue;
+				}
+				$replacements[ $old_id ] = $new_id;
+				$added[] = $old_id;
+			}
+			if ( ! $added ) {
+				return;
+			}
+
+			if ( $dry_run ) {
+				// Preview only — do not persist the mapping.
+				$stats['auto_mapped_replacements'] += count( $added );
+				return;
+			}
+
+			$saved = metadata_exists( 'post', $product_id, self::REPLACEMENT_META )
+				? update_post_meta( $product_id, self::REPLACEMENT_META, wp_slash( $replacements ), $previous )
+				: add_post_meta( $product_id, self::REPLACEMENT_META, wp_slash( $replacements ), true );
+			if ( $saved ) {
+				$stats['auto_mapped_replacements'] += count( $added );
+			}
+		}
+
 		private static function report_blocked_grant( WC_Order $order, WC_Product $product, $file_id, $reason, array &$stats ) {
 			$stats['blocked_grants']++;
+			$stats['blocked_reasons'][ $reason ] = ( $stats['blocked_reasons'][ $reason ] ?? 0 ) + 1;
 			$stats['file_issues'][] = sprintf(
 				__( 'Order #%1$s, product #%2$d, file %3$s: %4$s', 'ginani-wc-download-permission-repair' ),
 				$order->get_order_number(),
@@ -1733,9 +1993,6 @@ JS;
 					}
 					return 'updated';
 				} );
-				if ( is_wp_error( $result ) ) {
-					return $result;
-				}
 				if ( is_wp_error( $result ) ) {
 					return $result;
 				}
@@ -1831,7 +2088,7 @@ JS;
 			return 'ginani:' . md5( $wpdb->prefix . '|' . $order_id . '|' . $product_id . '|' . $file_id );
 		}
 
-		private static function allow_delivery_change( $state, $message, WC_Order $order, WC_Product $product, $id, array &$stats, $is_current, &$unverified ) {
+		private static function allow_delivery_change( $state, $message, WC_Order $order, WC_Product $product, $id, array &$stats, $is_current, &$unverified, $check_customer_path ) {
 			if ( 'unusable' === $state || ( 'stored_path_unreadable' === $state && ! $check_customer_path ) ) {
 				$stats['unusable_files']++;
 			} elseif ( 'unverified' === $state ) {
